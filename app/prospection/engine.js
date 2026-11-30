@@ -7,12 +7,12 @@
 //   3. enrichit / audite quelques prospects (site, e-mail public) ;
 //   4. prépare avec l'IA les brouillons des prochains envois ;
 //   5. renvoie les e-mails dus s'il reste du temps et du quota.
-// Budget total ≈ 40 s (limite Vercel Hobby : 60 s), écriture du journal comprise.
+// Budget total : voir CYCLE_BUDGET_MS (Lambda AWS, délai 300 s), écriture du journal comprise.
 // Un verrou en base (avec propriétaire) empêche deux cycles / envois simultanés.
 // ============================================================================
 const crypto = require('crypto');
 const core = require('./core');
-const { safeFetch, searchPlaces, searchOverpass } = require('./net');
+const { safeFetch, searchPlaces, searchOverpass, OSM_TILES } = require('./net');
 const Prospect = require('../models/Prospect');
 const ProspectCampaign = require('../models/ProspectCampaign');
 const ProspectRun = require('../models/ProspectRun');
@@ -110,7 +110,7 @@ async function setupChecklist() {
   const customReply = !!core.parseAddress(process.env.PROSPECT_REPLY_TO);
   return [
     { key: 'places', ok: !!clean(process.env.GOOGLE_PLACES_API_KEY), label: 'Clé Google Places (GOOGLE_PLACES_API_KEY)',
-      help: 'Google Cloud Console → activer « Places API (New) » → Identifiants → créer une clé API restreinte à cette API, puis l’ajouter dans Vercel.' },
+      help: 'Google Cloud Console → activer « Places API (New) » → Identifiants → créer une clé API restreinte à cette API, puis l’ajouter dans le secret AWS « pirabel-api-env » (Secrets Manager, eu-north-1). Sans clé, la découverte passe par OpenStreetMap (gratuit).' },
     { key: 'resend', ok: !!clean(process.env.RESEND_API_KEY), label: 'Clé Resend (RESEND_API_KEY)', help: 'Déjà utilisée par le site pour les e-mails transactionnels.' },
     { key: 'from', ok: !!prospectFrom(), label: 'Expéditeur dédié (PROSPECT_FROM)',
       help: 'Ex. « Pirabel Labs <bonjour@go.pirabellabs.com> ». Le sous-domaine doit être vérifié dans Resend (enregistrements DNS dans Cloudflare). Sans lui, seuls les e-mails de test partent (depuis l’adresse habituelle).' },
@@ -119,7 +119,7 @@ async function setupChecklist() {
     { key: 'webhook', ok: /^whsec_[A-Za-z0-9+/=]{16,}$/.test(whsec), label: 'Secret du webhook Resend (RESEND_WEBHOOK_SECRET)',
       help: 'Resend → Webhooks → ajouter https://www.pirabellabs.com/api/prospection/webhook (événements delivered, opened, bounced, complained, received), puis copier le secret « whsec_… ».' },
     { key: 'cron', ok: !!clean(process.env.CRON_SECRET), label: 'Cycle automatique (CRON_SECRET)',
-      help: 'Obligatoire pour le cycle automatique du lundi au vendredi vers 10 h (heure du Bénin) : Vercel l’envoie dans l’en-tête Authorization. Générez une longue valeur aléatoire.' +
+      help: 'Obligatoire pour le cycle automatique du lundi au vendredi à 9 h (heure du Bénin) : la tâche planifiée AWS EventBridge l’envoie dans l’en-tête Authorization. Générez une longue valeur aléatoire.' +
         (runs[0] ? ' Dernier passage : ' + new Date(runs[0].startedAt).toISOString() + '.' : ' Aucun passage automatique enregistré.') },
     { key: 'reply', ok: customReply, optional: true, label: 'Détection automatique des réponses (PROSPECT_REPLY_TO)',
       help: 'Réponses reçues sur ' + replyTo() + '. La détection automatique exige une adresse d’un domaine reçu par Resend Inbound (ex. reponses@go.pirabellabs.com, MX vers Resend) qui transfère vers contact@. Sinon, utilisez « Marquer répondu ».' },
@@ -197,6 +197,15 @@ async function discoverForCampaign(campaign, notes, deadline) {
   if (total >= campaign.maxProspects) return 0;
   const state = Object.assign({}, campaign.discovery || {});
   const cities = (campaign.cities || []).filter(Boolean);
+  // Une ville épuisée est rouverte plus tard : 7 jours après des échecs répétés, 30 jours après
+  // une recherche complète (nouvelles entreprises). Anciennes fiches sans date : rouvertes tout de suite.
+  const now = Date.now();
+  for (const c of cities) {
+    const s = state[c];
+    if (!s || !s.exhausted) continue;
+    const wait = (s.errors >= 3 ? 7 : 30) * DAY;
+    if (!s.exhaustedAt || now - new Date(s.exhaustedAt).getTime() > wait) state[c] = { pages: s.pages || 0, pageToken: '', exhausted: false, errors: 0, tile: 0, bbox: s.bbox };
+  }
   const open = cities.filter((c) => !(state[c] && state[c].exhausted));
   if (!open.length) return 0;
   open.sort((a, b) => ((state[a] && state[a].pages) || 0) - ((state[b] && state[b].pages) || 0));
@@ -210,7 +219,7 @@ async function discoverForCampaign(campaign, notes, deadline) {
     if (!r.ok) {
       notes.push(r.error + ' (' + city + ')');
       state[city] = { pages: (st.pages || 0) + 1, pageToken: '', exhausted: false, errors: (st.errors || 0) + 1 };
-      if (state[city].errors >= 3) state[city].exhausted = true;
+      if (state[city].errors >= 3) { state[city].exhausted = true; state[city].exhaustedAt = new Date(); }
     } else {
       for (const pl of r.places) {
         if (total + added >= campaign.maxProspects) break;
@@ -227,16 +236,17 @@ async function discoverForCampaign(campaign, notes, deadline) {
         try { await Prospect.create(doc); added++; } catch (e) { if (e.code !== 11000) notes.push('Création impossible : ' + String(e.message).slice(0, 80)); }
       }
       state[city] = { pages: (st.pages || 0) + 1, pageToken: r.nextPageToken || '', exhausted: !r.nextPageToken, errors: 0 };
+      if (state[city].exhausted) state[city].exhaustedAt = new Date();
     }
   } else {
     // ----- OpenStreetMap (gratuit, sans clé ni carte) -----
     // Délai Overpass borné par la deadline du cycle (plafonné à 95 s), pour ne jamais dépasser le budget.
     const ovpTimeout = Math.min(95000, Math.max(8000, (deadline || (Date.now() + 95000)) - Date.now() - 5000));
-    const r = await searchOverpass({ sector: campaign.sector, city, country: campaign.country, limit: Math.min(80, campaign.maxProspects - total + 10), timeoutMs: ovpTimeout, bbox: st.bbox });
+    const r = await searchOverpass({ sector: campaign.sector, city, country: campaign.country, limit: Math.min(80, campaign.maxProspects - total + 10), timeoutMs: ovpTimeout, bbox: st.bbox, tile: st.tile || 0 });
     if (!r.ok) {
       notes.push(r.error);
-      state[city] = { pages: (st.pages || 0) + 1, pageToken: '', exhausted: false, errors: (st.errors || 0) + 1, bbox: st.bbox };
-      if (state[city].errors >= 3) state[city].exhausted = true;
+      state[city] = { pages: (st.pages || 0) + 1, pageToken: '', exhausted: false, errors: (st.errors || 0) + 1, tile: st.tile || 0, bbox: st.bbox };
+      if (state[city].errors >= 3) { state[city].exhausted = true; state[city].exhaustedAt = new Date(); }
     } else {
       for (const pl of r.places) {
         if (total + added >= campaign.maxProspects) break;
@@ -249,8 +259,11 @@ async function discoverForCampaign(campaign, notes, deadline) {
         };
         try { await Prospect.create(doc); added++; } catch (e) { if (e.code !== 11000) notes.push('Création impossible : ' + String(e.message).slice(0, 80)); }
       }
-      // Overpass renvoie tous les résultats d'un coup : la ville est épuisée après une passe. On garde la bbox en cache.
-      state[city] = { pages: (st.pages || 0) + 1, pageToken: '', exhausted: true, errors: 0, bbox: r.bbox || st.bbox };
+      // Une tuile par passe : la ville est épuisée quand toutes ses tuiles ont été parcourues. On garde la bbox en cache.
+      const tile = (st.tile || 0) + 1;
+      const done = tile >= OSM_TILES;
+      state[city] = { pages: (st.pages || 0) + 1, pageToken: '', exhausted: done, errors: 0, tile: done ? 0 : tile, bbox: r.bbox || st.bbox };
+      if (done) state[city].exhaustedAt = new Date();
     }
   }
 

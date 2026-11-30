@@ -229,12 +229,23 @@ async function geocodeCity(city, country, timeoutMs) {
   } catch (e) { return null; } finally { clearTimeout(timer); }
 }
 
-async function searchOverpass({ sector, city, country, limit, timeoutMs, bbox: cachedBox }) {
+// Découpe la ville en grille OSM_GRID × OSM_GRID : chaque passe interroge une tuile différente,
+// sinon Overpass renverrait toujours les mêmes premiers résultats (limite par requête).
+const OSM_GRID = 3;
+function tileBox(box, tile) {
+  if (tile == null) return box;
+  const i = tile % OSM_GRID, j = Math.floor(tile / OSM_GRID) % OSM_GRID;
+  const dLat = (box.north - box.south) / OSM_GRID, dLon = (box.east - box.west) / OSM_GRID;
+  return { south: box.south + j * dLat, north: box.south + (j + 1) * dLat, west: box.west + i * dLon, east: box.west + (i + 1) * dLon };
+}
+
+async function searchOverpass({ sector, city, country, limit, timeoutMs, bbox: cachedBox, tile }) {
   // bbox mise en cache (campaign.discovery) pour éviter de re-géocoder à chaque cycle.
   const box = cachedBox || await geocodeCity(city, country, Math.min(12000, timeoutMs || 90000));
   if (!box) return { ok: false, error: 'OpenStreetMap : ville introuvable (' + city + ')', places: [] };
   const { filters, word } = osmFilters(sector);
-  const bbox = `${box.south},${box.west},${box.north},${box.east}`;
+  const t = tileBox(box, tile);
+  const bbox = `${t.south},${t.west},${t.north},${t.east}`;
   const union = filters.map((f) => `nwr${f}["name"](${bbox});`).join('');
   // Délai serveur Overpass généreux : les instances publiques mettent souvent plusieurs dizaines de secondes.
   const query = `[out:json][timeout:90];(${union});out tags center ${Math.min(limit || 50, 120)};`;
@@ -264,4 +275,4 @@ async function searchOverpass({ sector, city, country, limit, timeoutMs, bbox: c
   finally { clearTimeout(timer); }
 }
 
-module.exports = { safeFetch, searchPlaces, searchOverpass, regionCode, UA, checkUrl };
+module.exports = { safeFetch, searchPlaces, searchOverpass, OSM_TILES: OSM_GRID * OSM_GRID, regionCode, UA, checkUrl };

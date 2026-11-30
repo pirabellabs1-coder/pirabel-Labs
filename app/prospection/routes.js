@@ -387,9 +387,9 @@ module.exports = function registerProspection(app, deps) {
   // ------------------------------------------------------------------ cron
   app.get('/api/cron/prospection', async (req, res) => {
     try {
-      // Seule preuve acceptée : l'en-tête « Authorization: Bearer <CRON_SECRET> » envoyé par Vercel Cron.
+      // Seule preuve acceptée : l'en-tête « Authorization: Bearer <CRON_SECRET> » envoyé par la tâche planifiée (AWS EventBridge).
       const secret = String(process.env.CRON_SECRET || '').trim();
-      if (!secret) return res.status(503).json({ error: 'Cycle automatique non configuré : définissez CRON_SECRET dans Vercel.' });
+      if (!secret) return res.status(503).json({ error: 'Cycle automatique non configuré : définissez CRON_SECRET dans le secret AWS pirabel-api-env.' });
       const auth = String(req.headers.authorization || '');
       if (!auth.startsWith('Bearer ') || !safeEqual(auth.slice(7), secret)) return res.status(401).json({ error: 'Non autorisé.' });
       const run = await engine.runCycle({ trigger: 'cron' });

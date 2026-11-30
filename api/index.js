@@ -1954,7 +1954,7 @@ app.get('/api/admin/blog-stats', auth, adminOnly, async (req, res) => {
 app.get('/api/admin/team', auth, adminOnly, async (req, res) => {
   try {
     const team = await User.find({ role: { $in: ['admin', 'employee'] } })
-      .select('name email role poste department phone hiredAt bio isActive lastLogin createdAt avatar')
+      .select('name email role poste department phone hiredAt bio isActive lastLogin createdAt avatar invitedAt inviteExpires')
       .sort({ role: 1, createdAt: 1 }).lean();
     // Charge de travail : tâches ouvertes par membre
     const openTasks = await Task.aggregate([
@@ -1962,7 +1962,12 @@ app.get('/api/admin/team', auth, adminOnly, async (req, res) => {
       { $group: { _id: '$assignedTo', count: { $sum: 1 } } },
     ]);
     const loadMap = {}; openTasks.forEach(t => { if (t._id) loadMap[String(t._id)] = t.count; });
-    team.forEach(m => { m.openTasks = loadMap[String(m._id)] || 0; });
+    team.forEach(m => {
+      m.openTasks = loadMap[String(m._id)] || 0;
+      m.invitePending = !!(m.inviteExpires && !m.lastLogin);
+      m.inviteExpired = m.invitePending && new Date(m.inviteExpires) < new Date();
+      delete m.inviteExpires;
+    });
     res.json({ team });
   } catch (e) { console.error('[team.list]', e.message); res.status(500).json({ error: 'Erreur chargement équipe.' }); }
 });
@@ -1972,8 +1977,11 @@ app.post('/api/admin/team', auth, adminOnly, limitBody(10), async (req, res) => 
   try {
     const name = sanitize(req.body.name || '', 120);
     const email = sanitizeEmail(req.body.email);
-    const password = String(req.body.password || '');
     const role = ['admin', 'employee'].includes(req.body.role) ? req.body.role : 'employee';
+    // Seuls les administrateurs se connectent : eux seuls reçoivent une invitation. Mot de passe aléatoire
+    // jamais communiqué (remplacé par celui que choisit le collaborateur) ; les employés n'ont pas d'accès.
+    const invite = role === 'admin' && req.body.invite !== false;
+    const password = (invite || role === 'employee') && !req.body.password ? crypto.randomBytes(32).toString('hex') : String(req.body.password || '');
     if (!name || name.length < 2) return res.status(400).json({ error: 'Nom requis (2 caractères min).' });
     if (!isValidEmail(email)) return res.status(400).json({ error: 'E-mail invalide.' });
     if (password.length < 8) return res.status(400).json({ error: 'Mot de passe trop court (8 caractères min).' });
@@ -1987,9 +1995,11 @@ app.post('/api/admin/team', auth, adminOnly, limitBody(10), async (req, res) => 
       bio: sanitize(req.body.bio || '', 1000),
       hiredAt: req.body.hiredAt ? new Date(req.body.hiredAt) : new Date(),
     });
-    await user.save();
-    const out = user.toObject(); delete out.password;
-    res.json({ success: true, member: out });
+    let emailSent = false;
+    if (invite) { const token = setInvite(user); await user.save(); emailSent = await sendInvitation(user, token, req.user); }
+    else await user.save();
+    const out = user.toObject(); delete out.password; delete out.inviteTokenHash;
+    res.json({ success: true, member: out, invited: invite, emailSent });
   } catch (e) { console.error('[team.create]', e.message); res.status(500).json({ error: 'Erreur création membre.' }); }
 });
 
@@ -2015,6 +2025,11 @@ app.patch('/api/admin/team/:id', auth, adminOnly, limitBody(10), async (req, res
       if (pw.length < 8) return res.status(400).json({ error: 'Mot de passe trop court (8 caractères min).' });
       user.password = pw;
     }
+    // Rôle, activation ou mot de passe modifiés : un lien d'invitation encore ouvert est révoqué.
+    if (user.isModified('role') || user.isModified('isActive') || user.isModified('password')) {
+      user.inviteTokenHash = '';
+      user.inviteExpires = undefined;
+    }
     await user.save();
     const out = user.toObject(); delete out.password;
     res.json({ success: true, member: out });
@@ -2036,6 +2051,84 @@ app.delete('/api/admin/team/:id', auth, adminOnly, async (req, res) => {
     await Task.updateMany({ assignedTo: user._id }, { $set: { assignedTo: null, assignedToName: '(non assigné)' } });
     res.json({ success: true });
   } catch (e) { console.error('[team.delete]', e.message); res.status(500).json({ error: 'Erreur suppression.' }); }
+});
+
+// ============ INVITATIONS (lien par e-mail pour créer son mot de passe) ============
+const INVITE_TTL_MS = 7 * 24 * 3600 * 1000;
+const hashInvite = (t) => crypto.createHash('sha256').update(String(t)).digest('hex');
+function setInvite(user) {
+  const token = crypto.randomBytes(32).toString('base64url');
+  user.inviteTokenHash = hashInvite(token);
+  user.inviteExpires = new Date(Date.now() + INVITE_TTL_MS);
+  user.invitedAt = new Date();
+  return token;
+}
+async function sendInvitation(user, token, inviter) {
+  const link = SITE() + '/admin/invitation/' + token;
+  const who = inviter && inviter.name ? escapeHtml(inviter.name) : 'L’équipe Pirabel Labs';
+  const roleLabel = user.role === 'admin' ? 'administrateur' : 'membre de l’équipe';
+  const html = masterTemplate({
+    headerType: 'hero',
+    preheader: 'Votre accès au tableau de bord Pirabel Labs',
+    title: 'Bonjour ' + escapeHtml(String(user.name || '').split(' ')[0]) + ',',
+    subtitle: 'Vous êtes invité à rejoindre l’espace Pirabel Labs',
+    body: '<p style="' + ES.p + '">' + who + ' vous a ajouté au tableau de bord de Pirabel Labs en tant que <strong style="' + ES.strong + '">' + roleLabel + '</strong>.</p>' +
+      '<p style="' + ES.p + '">Pour activer votre accès, créez votre mot de passe à l’aide du bouton ci-dessous. Le lien est personnel, utilisable une seule fois et valable <strong style="' + ES.strong + '">7&nbsp;jours</strong>.</p>' +
+      '<p style="' + ES.small + '">Votre identifiant de connexion est votre adresse e-mail&nbsp;: <strong style="' + ES.strong + '">' + escapeHtml(user.email) + '</strong>. Si vous n’attendiez pas cette invitation, ignorez simplement ce message.</p>' +
+      '<p style="' + ES.p + 'margin-top:24px;">Bien cordialement,<br><strong style="' + ES.strong + '">L’équipe Pirabel Labs</strong></p>',
+    cta: 'Créer mon mot de passe',
+    ctaUrl: link,
+  });
+  try { return !!(await sendEmail(user.email, 'Votre accès au tableau de bord Pirabel Labs', html)); }
+  catch (e) { console.error('[team.invite.email]', e.message); return false; }
+}
+
+// Renvoyer une invitation (nouveau lien ; l'ancien devient invalide)
+app.post('/api/admin/team/:id/invite', auth, adminOnly, async (req, res) => {
+  try {
+    if (!/^[a-f0-9]{24}$/.test(String(req.params.id))) return res.status(400).json({ error: 'Identifiant invalide.' });
+    const user = await User.findById(req.params.id);
+    if (!user || user.role === 'client') return res.status(404).json({ error: 'Membre introuvable.' });
+    if (!user.isActive) return res.status(400).json({ error: 'Réactivez d’abord ce compte.' });
+    if (user.role !== 'admin') return res.status(400).json({ error: 'Seuls les administrateurs peuvent se connecter : passez d’abord ce membre en administrateur.' });
+    if (user.lastLogin) return res.status(400).json({ error: 'Ce compte est déjà activé.' });
+    const token = setInvite(user);
+    await user.save();
+    const emailSent = await sendInvitation(user, token, req.user);
+    if (!emailSent) return res.status(502).json({ error: 'Invitation créée, mais l’e-mail n’a pas pu partir. Réessayez.' });
+    res.json({ success: true, emailSent });
+  } catch (e) { console.error('[team.invite]', e.message); res.status(500).json({ error: 'Erreur lors de l’envoi.' }); }
+});
+
+// Page publique : création du mot de passe à partir du lien reçu
+app.get(['/admin/invitation', '/admin/invitation/:token'], (req, res) => {
+  res.set('Cache-Control', 'no-store').set('Referrer-Policy', 'no-referrer').set('X-Robots-Tag', 'noindex');
+  res.sendFile(path.join(__dirname, '..', 'app', 'views', 'admin-invitation.html'));
+});
+
+// Accepter l'invitation : définit le mot de passe, consomme le jeton et ouvre la session
+app.post('/api/admin/invitation', loginLimiter, limitBody(5), async (req, res) => {
+  try {
+    const token = String(req.body.token || '');
+    const password = String(req.body.password || '');
+    if (!/^[A-Za-z0-9_-]{30,100}$/.test(token)) return res.status(400).json({ error: 'Lien d’invitation invalide.' });
+    // Même règle que le changement de mot de passe : 12 à 128 caractères, au moins une lettre et un chiffre.
+    if (password.length < 12 || password.length > 128 || !/[A-Za-z]/.test(password) || !/[0-9]/.test(password)) {
+      return res.status(400).json({ error: 'Mot de passe : 12 à 128 caractères, avec au moins une lettre et un chiffre.' });
+    }
+    // Vérification et consommation du jeton en une seule écriture : un lien ne sert qu'une fois, même en cas d'envois simultanés.
+    const user = await User.findOneAndUpdate(
+      { inviteTokenHash: hashInvite(token), inviteExpires: { $gt: new Date() }, isActive: true, role: 'admin' },
+      { $set: { inviteTokenHash: '' }, $unset: { inviteExpires: 1 } },
+      { new: true });
+    if (!user) return res.status(400).json({ error: 'Ce lien n’est plus valable. Demandez une nouvelle invitation.' });
+    user.password = password;
+    user.passwordChangedAt = new Date(Date.now() - 1000);
+    user.lastLogin = new Date();
+    await user.save();
+    if (user.role === 'admin') res.cookie('token', user.generateToken(), COOKIE_OPTS);
+    res.json({ success: true, role: user.role, login: ADMIN_LOGIN_PATH });
+  } catch (e) { console.error('[team.invite.accept]', e.message); res.status(500).json({ error: 'Erreur serveur.' }); }
 });
 
 // ============ TÂCHES ============

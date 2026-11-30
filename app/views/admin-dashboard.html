@@ -3915,13 +3915,15 @@ async function loadTeam() {
           '<div class="member-card__avatar">' + initials(m.name) + '</div>' +
           '<div><div class="member-card__name">' + escape(m.name) + '</div><div class="member-card__poste">' + escape(m.poste || (m.role === 'admin' ? 'Administrateur' : 'Employé')) + '</div></div>' +
         '</div>' +
-        '<div class="member-card__tags">' + roleTag + loadTag + (m.isActive ? '' : '<span class="member-tag member-tag--load">Désactivé</span>') + '</div>' +
+        '<div class="member-card__tags">' + roleTag + loadTag + (m.isActive ? '' : '<span class="member-tag member-tag--load">Désactivé</span>') +
+          (m.invitePending ? '<span class="member-tag member-tag--load">' + (m.inviteExpired ? 'Invitation expirée' : 'Invitation envoyée') + '</span>' : '') + '</div>' +
         '<div class="member-card__row"><span class="material-symbols-outlined">mail</span>' + escape(m.email) + '</div>' +
         (m.phone ? '<div class="member-card__row"><span class="material-symbols-outlined">call</span>' + escape(m.phone) + '</div>' : '') +
         (m.department ? '<div class="member-card__row"><span class="material-symbols-outlined">apartment</span>' + escape(m.department) + '</div>' : '') +
         (m.hiredAt ? '<div class="member-card__row"><span class="material-symbols-outlined">event</span>Depuis le ' + fmtDate(m.hiredAt) + '</div>' : '') +
         '<div class="member-card__actions">' +
           '<button class="btn btn--ghost btn--sm" onclick="openMemberEditor(\'' + m._id + '\')"><span class="material-symbols-outlined">edit</span> Modifier</button>' +
+          (m.invitePending && m.isActive ? '<button class="btn btn--ghost btn--sm" onclick="resendInvite(\'' + m._id + '\')"><span class="material-symbols-outlined">forward_to_inbox</span> Renvoyer l’invitation</button>' : '') +
           '<button class="btn btn--ghost btn--sm" style="color:var(--danger);margin-left:auto;" onclick="deleteMember(\'' + m._id + '\',\'' + escape(m.name).replace(/'/g,"\\'") + '\')"><span class="material-symbols-outlined">delete</span></button>' +
         '</div></div>';
     }).join('');
@@ -3946,14 +3948,15 @@ function openMemberEditor(id) {
     '</div>' +
     '<div style="display:grid;grid-template-columns:1fr 1fr;gap:0.75rem;">' +
       '<div><label style="' + lbl + '">Téléphone</label><input id="mbPhone" style="' + inp + '" value="' + escape(m ? m.phone : '') + '"></div>' +
-      '<div><label style="' + lbl + '">Rôle</label><select id="mbRole" style="' + inp + '"><option value="employee"' + (m && m.role === 'employee' ? ' selected' : '') + '>Employé</option><option value="admin"' + (m && m.role === 'admin' ? ' selected' : '') + '>Administrateur</option></select></div>' +
+      '<div><label style="' + lbl + '">Rôle</label><select id="mbRole" style="' + inp + '"><option value="admin"' + (!m || m.role === 'admin' ? ' selected' : '') + '>Administrateur (accès complet)</option><option value="employee"' + (m && m.role === 'employee' ? ' selected' : '') + '>Employé (sans connexion)</option></select></div>' +
     '</div>' +
-    '<label style="' + lbl + '">' + (m ? 'Nouveau mot de passe (laisser vide pour ne pas changer)' : 'Mot de passe * (8 caractères min)') + '</label><input id="mbPass" type="text" style="' + inp + '" placeholder="' + (m ? '••••••••' : 'Mot de passe de connexion') + '">' +
+    (m ? '<label style="' + lbl + '">Nouveau mot de passe (laisser vide pour ne pas changer)</label><input id="mbPass" type="text" style="' + inp + '" placeholder="••••••••">'
+       : '<p style="margin:0.9rem 0 0;padding:0.7rem 0.85rem;border-radius:var(--r-sm);background:var(--accent-soft);font-size:0.84rem;line-height:1.5;"><span class="material-symbols-outlined" style="font-size:1.1rem;vertical-align:-0.25rem;">forward_to_inbox</span> Le collaborateur recevra un e-mail avec un lien personnel (valable 7 jours) pour créer son mot de passe. Seuls les <strong>administrateurs</strong> peuvent se connecter au tableau de bord.</p>') +
     '<label style="' + lbl + '">Note interne / compétences</label><textarea id="mbBio" rows="2" style="' + inp + 'resize:vertical;font-family:inherit;">' + escape(m ? m.bio : '') + '</textarea>' +
     (m ? '<label style="display:flex;align-items:center;gap:0.5rem;margin-top:0.9rem;font-size:0.85rem;cursor:pointer;"><input type="checkbox" id="mbActive"' + (m.isActive ? ' checked' : '') + '> Compte actif (peut se connecter)</label>' : '') +
     '<div class="modal__foot">' +
       '<button class="btn btn--ghost btn--sm" onclick="document.getElementById(\'memberModal\').remove()">Annuler</button>' +
-      '<button class="btn btn--sm" id="mbSave">' + (m ? 'Enregistrer' : 'Créer le membre') + '</button>' +
+      '<button class="btn btn--sm" id="mbSave">' + (m ? 'Enregistrer' : 'Inviter le collaborateur') + '</button>' +
     '</div></div>';
   document.body.appendChild(mod);
   document.getElementById('mbSave').onclick = function(){ saveMember(id); };
@@ -3968,7 +3971,8 @@ async function saveMember(id) {
     role: document.getElementById('mbRole').value,
     bio: document.getElementById('mbBio').value.trim(),
   };
-  var pass = document.getElementById('mbPass').value;
+  var passEl = document.getElementById('mbPass');
+  var pass = passEl ? passEl.value : '';
   if (pass) payload.password = pass;
   var activeEl = document.getElementById('mbActive'); if (activeEl) payload.isActive = activeEl.checked;
   if (!payload.name) { toast('Nom requis', 'error'); return; }
@@ -3977,13 +3981,23 @@ async function saveMember(id) {
     else {
       payload.email = document.getElementById('mbEmail').value.trim();
       if (!payload.email) { toast('E-mail requis', 'error'); return; }
-      if (!pass || pass.length < 8) { toast('Mot de passe de 8 caractères minimum requis', 'error'); return; }
-      await api('/api/admin/team', { method: 'POST', body: payload });
+      payload.invite = true;
+      var created = await api('/api/admin/team', { method: 'POST', body: payload });
+      if (!created.invited) toast('Membre ajouté (sans accès au tableau de bord) ✓', 'success');
+      else toast(created.emailSent ? 'Invitation envoyée à ' + payload.email + ' ✓' : 'Membre créé, mais l’e-mail n’est pas parti : utilisez « Renvoyer l’invitation ».', created.emailSent ? 'success' : 'error');
+      document.getElementById('memberModal').remove();
+      loadTeam();
+      return;
     }
     toast('Membre enregistré ✓', 'success');
     document.getElementById('memberModal').remove();
     loadTeam();
   } catch(e) { toast(e.message || 'Erreur', 'error'); }
+}
+
+async function resendInvite(id) {
+  try { await api('/api/admin/team/' + id + '/invite', { method: 'POST' }); toast('Nouvelle invitation envoyée ✓', 'success'); loadTeam(); }
+  catch(e) { toast(e.message || 'Erreur', 'error'); }
 }
 
 async function deleteMember(id, name) {

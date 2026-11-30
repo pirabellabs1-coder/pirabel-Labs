@@ -20,6 +20,10 @@ const userSchema = new mongoose.Schema({
   lastLogin: { type: Date },
   // Date du dernier changement de mot de passe : les sessions ouvertes avant sont refusées.
   passwordChangedAt: { type: Date },
+  // Invitation par e-mail : seule l'empreinte SHA-256 du jeton est stockée ; usage unique, 7 jours.
+  inviteTokenHash: { type: String, default: '', select: false },
+  inviteExpires: { type: Date },
+  invitedAt: { type: Date },
   createdAt: { type: Date, default: Date.now }
 });
 

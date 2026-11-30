@@ -117,7 +117,7 @@ async function setupChecklist() {
     { key: 'unsub', ok: !!unsubSecret(), label: 'Secret des liens de désinscription (UNSUB_SECRET ou JWT_SECRET)',
       help: 'Sans secret, aucun e-mail ne part : chaque message doit contenir un lien de désinscription signé.' },
     { key: 'webhook', ok: /^whsec_[A-Za-z0-9+/=]{16,}$/.test(whsec), label: 'Secret du webhook Resend (RESEND_WEBHOOK_SECRET)',
-      help: 'Resend → Webhooks → ajouter https://www.pirabellabs.com/api/prospection/webhook (événements delivered, opened, bounced, complained, received), puis copier le secret « whsec_… ».' },
+      help: 'Resend → Webhooks → ajouter https://www.pirabellabs.com/api/prospection/webhook (événements delivered, opened, clicked, bounced, complained, received), puis copier le secret « whsec_… ».' },
     { key: 'cron', ok: !!clean(process.env.CRON_SECRET), label: 'Cycle automatique (CRON_SECRET)',
       help: 'Obligatoire pour le cycle automatique du lundi au vendredi à 9 h (heure du Bénin) : la tâche planifiée AWS EventBridge l’envoie dans l’en-tête Authorization. Générez une longue valeur aléatoire.' +
         (runs[0] ? ' Dernier passage : ' + new Date(runs[0].startedAt).toISOString() + '.' : ' Aucun passage automatique enregistré.') },

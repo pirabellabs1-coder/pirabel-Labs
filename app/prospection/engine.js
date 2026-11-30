@@ -255,6 +255,7 @@ async function discoverForCampaign(campaign, notes, deadline) {
           name: String(pl.name).slice(0, 200), address: String(pl.address || '').slice(0, 300), city: String(city).slice(0, 100),
           phone: String(pl.phone || '').slice(0, 40), website: core.normalizeWebsite(pl.website),
           email: pl.email ? String(pl.email).toLowerCase().slice(0, 254) : '',
+          category: String(pl.category || '').slice(0, 60),
           mapsUrl: (pl.lat && pl.lon) ? ('https://www.openstreetmap.org/?mlat=' + pl.lat + '&mlon=' + pl.lon) : '',
         };
         try { await Prospect.create(doc); added++; } catch (e) { if (e.code !== 11000) notes.push('Création impossible : ' + String(e.message).slice(0, 80)); }
@@ -377,9 +378,12 @@ async function generateAi(p, campaign, step, timeoutMs) {
   return null;
 }
 // Message d'une étape : brouillon prêt > IA (si autorisée) > modèle.
+// Brouillons rédigés avant la refonte des messages (métier, idées d’automatisation) : ignorés.
+const DRAFTS_VALID_FROM = new Date('2026-11-30T09:00:00Z');
 async function buildMessage(p, campaign, step, opts) {
   const o = opts || {};
-  if (!o.fresh && p.draft && p.draft.step === step && p.draft.text) return { subject: p.draft.subject, body: p.draft.text, source: p.draft.source || 'modele' };
+  const draftOk = p.draft && p.draft.createdAt && new Date(p.draft.createdAt) >= DRAFTS_VALID_FROM;
+  if (!o.fresh && draftOk && p.draft.step === step && p.draft.text) return { subject: p.draft.subject, body: p.draft.text, source: p.draft.source || 'modele' };
   if (o.useAi) {
     const ai = await generateAi(p, campaign, step, o.timeoutMs);
     if (ai) return ai;

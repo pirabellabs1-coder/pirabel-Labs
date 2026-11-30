@@ -32,6 +32,7 @@ const prospectSchema = new mongoose.Schema({
   phone: { type: String, default: '', maxlength: 40 },
   website: { type: String, default: '', maxlength: 500 },
   mapsUrl: { type: String, default: '', maxlength: 500 },
+  category: { type: String, default: '', maxlength: 60 },     // métier « cle=valeur » OpenStreetMap (ex. amenity=restaurant)
   rating: { type: Number, min: 0, max: 5 },
   reviewsCount: { type: Number, default: 0, min: 0 },
   email: { type: String, default: '', lowercase: true, trim: true, maxlength: 254 },

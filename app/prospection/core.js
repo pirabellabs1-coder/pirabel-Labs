@@ -9,6 +9,7 @@
 const crypto = require('crypto');
 const net = require('net');
 
+const trades = require('./trades');
 const SITE_URL = 'https://www.pirabellabs.com';
 const AGENCY_SIGNATURE = 'L’équipe Pirabel Labs';
 const NNBSP = ' '; // espace fine insécable (avant ? ! ;)
@@ -289,9 +290,11 @@ function situationOf(p) {
   if (!a.mobileViewport) return 'non_mobile';
   if (a.loadMs > 4000) return 'lent';
   if (!a.https) return 'non_securise';
-  if ((Number(p.reviewsCount) || 0) < 10) return 'peu_avis';
-  return 'generique';
+  if (!isOsm(p) && (Number(p.reviewsCount) || 0) < 10) return 'peu_avis';
+  return 'automatisation';
 }
+// Prospect trouvé sur OpenStreetMap (aucune donnée d'avis Google disponible).
+function isOsm(p) { return /^osm:/.test(String((p && p.placeId) || '')); }
 
 // ---------------------------------------------------------------------------
 // Messages
@@ -301,17 +304,22 @@ function shortName(name) {
   return s.length > 40 ? s.slice(0, 39).trim() + '…' : s;
 }
 function cap(s) { return s ? s.charAt(0).toUpperCase() + s.slice(1) : s; }
+// « de » + nom : « du Lyon de l’Atlas », « des Délices », « d’Atelier X », sinon « de Sun Store ».
+function deName(E) {
+  if (/^le\s/i.test(E)) return 'du ' + E.slice(3);
+  if (/^les\s/i.test(E)) return 'des ' + E.slice(4);
+  return (/^[aeiouyhàâéèêîôû]/i.test(E) ? 'd’' : 'de ') + E;
+}
 function q(s) { return '«' + NBSP + s + NBSP + '»'; }
 function fr(s) { return String(s).replace(/ \?/g, NNBSP + '?').replace(/ !/g, NNBSP + '!').replace(/ ;/g, NNBSP + ';').replace(/ :/g, NBSP + ':'); }
 
 // Première phrase imposée : pourquoi nous les contactons.
 function introLine(p, campaign) {
   const E = shortName(p.name);
-  const sector = String((campaign && campaign.sector) || '').trim();
+  const t = trades.tradeOf(p);
   const city = String(p.city || '').trim();
-  if (sector && city) return 'Nous avons trouvé ' + E + ' sur Google Maps en recherchant ' + q(sector) + ' à ' + city + '.';
-  if (city) return 'Nous avons trouvé ' + E + ' sur Google Maps en recherchant des entreprises à ' + city + '.';
-  return 'Nous avons trouvé ' + E + ' sur Google Maps.';
+  const what = t.many ? 'des ' + t.many : 'des entreprises';
+  return 'Nous avons découvert ' + E + ' en recherchant ' + what + (city ? ' à ' + city : '') + '.';
 }
 
 function findingParagraph(p, situation) {
@@ -322,7 +330,7 @@ function findingParagraph(p, situation) {
     case 'pas_de_site':
       return a.hasWebsite
         ? 'En voulant consulter votre site, nous n’avons pas réussi à l’ouvrir : vos clients rencontrent peut-être le même problème. Aujourd’hui, beaucoup de clients vérifient une entreprise en ligne avant d’appeler ou de se déplacer.'
-        : 'En consultant votre fiche, nous avons remarqué que ' + E + ' n’a pas encore de site web. Aujourd’hui, beaucoup de clients vérifient une entreprise en ligne avant d’appeler ou de se déplacer : un site simple, clair et bien référencé rassure et vous apporte des demandes, même en dehors de vos heures d’ouverture.';
+        : 'En vous recherchant en ligne, nous avons remarqué que ' + E + ' n’a pas encore de site web. Aujourd’hui, beaucoup de clients vérifient une entreprise en ligne avant d’appeler ou de se déplacer : un site simple, clair et bien référencé rassure et vous apporte des demandes, même en dehors de vos heures d’ouverture.';
     case 'non_mobile':
       return 'En visitant votre site, nous avons constaté qu’il n’est pas adapté aux téléphones : l’affichage n’est pas prévu pour les petits écrans. Or la plupart des internautes consultent les sites depuis leur téléphone, et une page difficile à lire fait souvent fuir les visiteurs.';
     case 'lent':
@@ -332,6 +340,11 @@ function findingParagraph(p, situation) {
     case 'peu_avis':
       return (n === 0 ? 'Votre fiche Google ne compte pas encore d’avis.' : 'Votre fiche Google compte pour l’instant ' + n + ' avis.') +
         ' Les avis sont l’un des premiers éléments que regardent les clients avant de choisir, et ils comptent dans le classement des résultats locaux de Google.';
+    case 'automatisation': {
+      const t = trades.tradeOf(p);
+      return 'Votre site est déjà en place, et c’est une bonne base. Ce qui fait souvent la différence aujourd’hui, c’est ce qui se passe après la première visite : ' +
+        t.ideas[0] + '. Ce type d’automatisation fait gagner du temps chaque semaine et évite de laisser des clients sans réponse.';
+    }
     default: {
       const plain = { 'pas de méta-description': 'pas de description pour les résultats Google', 'pas de titre de page': 'pas de titre de page pour Google' };
       const issues = (a.issues || []).filter((i) => i !== 'pas de lien WhatsApp').slice(0, 2).map((i) => plain[i] || i);
@@ -348,6 +361,7 @@ const SUBJECTS = {
   lent: (E) => E + ' : la vitesse de votre site',
   non_securise: (E) => E + ' : la sécurité de votre site',
   peu_avis: (E) => E + ' : votre fiche Google',
+  automatisation: (E) => E + ' : gagner du temps chaque semaine',
   generique: (E) => 'Une idée pour ' + E,
 };
 
@@ -359,24 +373,28 @@ function defaultOffer() {
 function templateMessage(p, campaign, step, firstSubject) {
   const E = shortName(p.name);
   const situation = situationOf(p);
+  const t = trades.tradeOf(p);
   const subject0 = fr(cap(SUBJECTS[situation](E)));
   let subject, body;
   if (step === 0) {
     subject = subject0;
-    const offer = String((campaign && campaign.offer) || '').trim() || defaultOffer();
+    const offer = situation === 'automatisation'
+      ? 'Nous vous proposons un échange de 15 minutes, sans engagement, pour voir ce qui pourrait être automatisé chez vous en priorité.'
+      : (String((campaign && campaign.offer) || '').trim() || defaultOffer());
     body = [findingParagraph(p, situation), offer, 'Seriez-vous disponible pour un échange de 15 minutes cette semaine ? Il vous suffit de répondre à cet e-mail.'].join('\n\n');
   } else if (step === 1) {
     subject = 'Re: ' + (firstSubject || subject0);
+    const idea = situation === 'automatisation' ? t.ideas[1] : t.ideas[0];
     body = [
-      'Nous nous permettons de revenir vers vous au sujet de notre message concernant ' + E + '.',
-      'Notre proposition tient toujours : un audit gratuit de votre présence en ligne, sans engagement, avec des recommandations concrètes et faciles à mettre en œuvre.',
-      'Un simple ' + q('oui') + ' en réponse suffit pour que nous vous envoyions nos premières recommandations.',
+      'Nous revenons vers vous avec une autre idée pour ' + E + ' : ' + idea + '.',
+      'Concrètement, nous le mettons en place avec vos outils actuels (WhatsApp, e-mail, agenda) : simple à utiliser au quotidien, sans changer vos habitudes de travail.',
+      'Un simple ' + q('oui') + ' en réponse suffit pour que nous vous expliquions comment cela fonctionnerait chez vous.',
     ].join('\n\n');
   } else {
     subject = fr(cap(E + ' : dernier message de notre part'));
     body = [
       'Ceci est notre dernier message à ce sujet : nous ne voulons pas encombrer votre boîte de réception.',
-      'Si la présence en ligne de ' + E + ' devient une priorité plus tard, il vous suffira de répondre à cet e-mail ou de nous écrire depuis notre site.',
+      'Si la présence en ligne ou l’automatisation ' + deName(E) + ' devient une priorité plus tard, il vous suffira de répondre à cet e-mail.',
       'Nous vous souhaitons une belle continuation.',
     ].join('\n\n');
   }
@@ -389,11 +407,12 @@ function assembleText(p, campaign, step, body, unsubUrl) {
   if (step === 0) parts.push(introLine(p, campaign));
   parts.push(String(body || '').trim());
   parts.push((step === 2 ? '' : 'Bien cordialement,\n') + AGENCY_SIGNATURE);
-  return parts.filter(Boolean).join('\n\n') + '\n\n' + footerText(unsubUrl);
+  return parts.filter(Boolean).join('\n\n') + '\n\n' + footerText(unsubUrl, p);
 }
-function footerText(unsubUrl) {
+function footerText(unsubUrl, p) {
+  const where = isOsm(p) ? 'dans l’annuaire public OpenStreetMap' : 'sur Google Maps';
   return '—\nPirabel Labs, agence web et marketing digital, Abomey-Calavi (Bénin) · ' + SITE_URL + '\n' +
-    'Vous recevez ce message car nous avons trouvé votre entreprise sur Google Maps, où ses coordonnées sont publiques. ' +
+    'Vous recevez ce message car les coordonnées professionnelles de votre entreprise sont publiées ' + where + '. ' +
     'Pour ne plus recevoir nos messages' + NBSP + ': ' + unsubUrl;
 }
 function escHtml(s) {
@@ -424,14 +443,16 @@ function aiFacts(p, campaign, step) {
     etape: step === 0 ? 'premier e-mail' : (step === 1 ? 'première relance (courte)' : 'dernier message (très court, poli, sans insister)'),
     entreprise: shortName(p.name),
     ville: p.city || '',
-    secteur: (campaign && campaign.sector) || '',
     offre: String((campaign && campaign.offer) || '').trim() || defaultOffer(),
     angle_principal: situationOf(p),
+    metier: trades.tradeOf(p).one || null,
+    idee_a_presenter: step === 2 ? null : (situationOf(p) === 'automatisation' ? trades.tradeOf(p).ideas[step] : (step === 1 ? trades.tradeOf(p).ideas[0] : null)),
+    proposition_web: trades.tradeOf(p).web,
     constats_audit: a.issues || [],
     site_web: a.hasWebsite ? (a.reachable ? 'oui' : 'inaccessible') : 'aucun',
     temps_chargement_secondes: a.reachable && a.loadMs ? fmtSeconds(a.loadMs) : null,
     note_google: typeof p.rating === 'number' ? String(p.rating).replace('.', ',') : null,
-    nombre_avis_google: Number(p.reviewsCount) || 0,
+    nombre_avis_google: isOsm(p) ? null : (Number(p.reviewsCount) || 0),
   };
 }
 function aiSystemPrompt() {
@@ -443,6 +464,11 @@ function aiSystemPrompt() {
     '- 50 à 110 mots, 2 ou 3 paragraphes courts, ton professionnel, chaleureux et sobre, vouvoiement.',
     '- Parle au nom de l’agence (« nous »), jamais à la première personne du singulier ; ne nomme AUCUNE personne.',
     '- Cite UN constat concret tiré des faits fournis ; n’invente aucun fait, aucun chiffre, aucune référence client, aucun résultat promis.',
+    '- Adapte le vocabulaire au métier fourni (« metier ») quand il est connu ; sinon, parle de « votre entreprise ».',
+    '- Premier e-mail : le constat principal (« angle_principal ») ; si l’angle est « automatisation », présente « idee_a_presenter » ; sinon, propose « proposition_web ».',
+    '- Première relance : ne répète PAS le premier e-mail ; présente concrètement « idee_a_presenter » (automatisation ou IA) en une ou deux phrases, et ce que cela changerait au quotidien.',
+    '- Dernier message : 30 à 60 mots, poli, sans insister, sans nouvelle proposition détaillée.',
+    '- Ne mentionne jamais où l’entreprise a été trouvée (Google, OpenStreetMap…) : c’est ajouté automatiquement.',
     '- N’utilise aucun chiffre sauf ceux présents dans les faits fournis et « 15 » (minutes).',
     '- Propose un audit gratuit ou un appel de 15 minutes ; termine par une question simple invitant à répondre.',
     '- Aucune urgence artificielle, aucune majuscule abusive, aucun point d’exclamation, aucun lien, aucun crochet ni texte à compléter.',
@@ -462,7 +488,7 @@ const RX_BAD_BODY = [
   /[{}[\]<>]/, /\bXXX\b/i, /lorem/i, /\bTODO\b/, /https?:\/\//i, /www\./i, /!/,
   /\bje\b/i, /\bj['’]/i, /\bmoi\b/i, /\bmon nom\b/i, /gildas/i, /lissanon/i, /\bmonsieur\b/i, /\bmadame\b/i,
   /urgent/i, /dernière chance/i, /offre limitée/i, /seulement aujourd/i, /dépêchez/i, /\bgaranti/i, /\b100 ?%/,
-  /cordialement/i, /l[’']équipe pirabel/i, /^\s*bonjour/i, /\[.*\]/, /nom de l[’']entreprise/i,
+  /cordialement/i, /l[’']équipe pirabel/i, /google maps/i, /openstreetmap/i, /\b(de|à) (Le|Les) [A-ZÀ-Ý]/, /^\s*bonjour/i, /\[.*\]/, /nom de l[’']entreprise/i,
 ];
 const RX_BAD_SUBJECT = /gratuit|offre|promo|urgent|!|€|%|\$|\bre:|https?:/i;
 function validateAiMessage(out, facts) {
@@ -586,8 +612,8 @@ function isValidFrom(v) {
 function whatsappUrl(phone, name) {
   const digits = String(phone || '').replace(/[^0-9]/g, '');
   if (digits.length < 8) return '';
-  const text = 'Bonjour, ici Pirabel Labs, agence web et marketing digital basée à Abomey-Calavi. Nous avons trouvé ' + shortName(name) +
-    ' sur Google Maps et nous vous proposons un audit gratuit de votre présence en ligne, sans engagement. Seriez-vous disponible pour en parler' + NNBSP + '?';
+  const text = 'Bonjour, ici Pirabel Labs, agence web et marketing digital basée à Abomey-Calavi. Nous avons découvert ' + shortName(name) +
+    ' en ligne et nous vous proposons un audit gratuit de votre présence en ligne, sans engagement. Seriez-vous disponible pour en parler' + NNBSP + '?';
   return 'https://wa.me/' + digits + '?text=' + encodeURIComponent(text);
 }
 

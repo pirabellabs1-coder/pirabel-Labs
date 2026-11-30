@@ -12,6 +12,7 @@ const https = require('https');
 const dns = require('dns');
 const zlib = require('zlib');
 const { isPrivateIp } = require('./core');
+const { osmCategory } = require('./trades');
 
 const UA = 'PirabelLabsBot/1.0 (+https://www.pirabellabs.com)';
 const MAX_BYTES = 1.5 * 1024 * 1024;
@@ -259,6 +260,7 @@ async function searchOverpass({ sector, city, country, limit, timeoutMs, bbox: c
       const t = el.tags || {};
       return {
         id: (el.type || 'n') + '/' + el.id,
+        category: osmCategory(t),
         name: t.name || '',
         website: t.website || t['contact:website'] || t.url || '',
         email: t.email || t['contact:email'] || '',

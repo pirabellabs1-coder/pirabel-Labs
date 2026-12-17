@@ -82,7 +82,11 @@ async function prRun() {
     var r = await api('/api/admin/prospection/run', { method: 'POST' });
     var x = r.run || {};
     toast('Cycle terminé : ' + (x.discovered || 0) + ' trouvé(s), ' + (x.enriched || 0) + ' analysé(s), ' + (x.sent || 0) + ' envoyé(s).', 'success');
-  } catch (e) { toast(e.message, 'error'); }
+  } catch (e) {
+    // Un cycle dure jusqu'à 4 minutes, la passerelle coupe la réponse avant : il continue sur le serveur.
+    if (e.status === 503 || e.status === 504) { toast('Le cycle continue. Résultats dans 4 minutes.', 'success'); setTimeout(function () { if (CURRENT_VIEW === 'prospection') loadProspection(); }, 245000); }
+    else toast(e.message, 'error');
+  }
   await loadProspection();
 }
 
@@ -365,7 +369,7 @@ function prRender() {
     (real.length ? '<div class="pr-camps">' + real.map(prCampaignCard).join('') + '</div>' : '<div class="empty">Aucune campagne</div>') +
     '<div class="filters" id="prProspectsTitle"><div class="search-wrap"><span class="material-symbols-outlined" aria-hidden="true">search</span><label class="sr-only" for="prQ">Rechercher</label><input class="search-input" id="prQ" type="search" placeholder="Nom, ville, e-mail" value="' + escape(PR.filters.q) + '"></div>' +
       '<select class="filter" id="prFCamp" aria-label="Campagne">' + opt('', 'Toutes les campagnes') + camps.map(function (x) { return opt(x._id, x.name, PR.filters.campaignId === x._id); }).join('') + '</select>' +
-      '<select class="filter" id="prFStatus" aria-label="Statut">' + opt('', 'Tous les statuts') + Object.keys(PR_STATUS).map(function (k) { return opt(k, PR_STATUS[k][0], PR.filters.status === k); }).join('') + '</select>' +
+      '<select class="filter" id="prFStatus" aria-label="Statut">' + opt('', 'Tous les statuts') + Object.keys(PR_STATUS).filter(function (k) { return k !== 'sans_email'; }).map(function (k) { return opt(k, PR_STATUS[k][0], PR.filters.status === k); }).join('') + '</select>' +
       '<label class="check"><input type="checkbox" id="prFTest"' + (PR.filters.test ? ' checked' : '') + '> Essais</label><span id="prCount" class="count-line" role="status"></span></div>' +
     '<div class="table-wrap"><table class="table"><thead><tr><th scope="col">Entreprise</th><th scope="col">Ville</th><th scope="col">Score</th><th scope="col">Statut</th><th scope="col">Dernière action</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead><tbody id="prBody"></tbody></table></div><div class="pr-pager" id="prPager"></div>' +
     '<details class="fold"><summary>Réglages</summary><div class="card">' +
@@ -394,7 +398,7 @@ async function prLoadDashboard() {
   try {
     var d = await api('/api/admin/prospection/dashboard'), f = d.funnel;
     var pct = function (n) { return f.contacted ? ' <small>' + Math.round(100 * n / f.contacted) + '\u00a0%</small>' : ''; };
-    box.innerHTML = stat(prNum(f.found), 'Trouvés') + stat(prNum(f.withEmail), 'Avec e-mail') + stat(prNum(f.contacted), 'Contactés') + stat(prNum(f.opened) + pct(f.opened), 'Ouverts') +
+    box.innerHTML = stat(prNum(f.withEmail), 'Avec e-mail') + stat(prNum(f.withPhone), 'Avec numéro', null, 'numeros') + stat(prNum(f.contacted), 'Contactés') + stat(prNum(f.opened) + pct(f.opened), 'Ouverts') +
       stat(prNum(f.clicked) + pct(f.clicked), 'Cliqués') + stat(prNum(f.replied) + pct(f.replied), 'Réponses') + stat(prNum(f.converted) + pct(f.converted), 'Convertis') + (d.revenue ? stat(moneyFmt(d.revenue, 'EUR'), 'CA généré') : '');
   } catch (e) { box.innerHTML = '<div class="empty empty--error">' + escape(e.message) + '</div>'; }
 }
@@ -402,7 +406,7 @@ function prCampaignCard(c) {
   var s = c.stats || {}, id = c._id;
   var act = function (icon, label, call, cls) { return '<button type="button" class="btn btn--ghost btn--sm ' + (cls || '') + '" title="' + label + '" aria-label="' + label + ' : ' + escape(c.name) + '" onclick="' + call + '"><span class="material-symbols-outlined" aria-hidden="true">' + icon + '</span></button>'; };
   return '<div class="card pr-camp"><div class="pr-camp__head"><div><div class="card__title">' + escape(c.name) + '</div><div class="muted">' + escape((c.cities || []).join(', ')) + '</div></div>' + prBadge(PR_CAMP_STATUS, c.status) + '</div>' +
-    '<div class="pr-camp__nums"><span><strong>' + prNum(s.found) + '</strong> trouvés</span><span><strong>' + prNum(s.contacted) + '</strong> contactés</span><span><strong>' + prNum(s.replied) + '</strong> réponses</span></div>' +
+    '<div class="pr-camp__nums"><span><strong>' + prNum(s.withEmail) + '</strong> avec e-mail</span><span><strong>' + prNum(s.contacted) + '</strong> contactés</span><span><strong>' + prNum(s.replied) + '</strong> réponses</span></div>' +
     '<div class="row">' + (c.status === 'active' ? act('pause', 'Mettre en pause', "prCampStatus('" + id + "','en_pause')") : act('play_arrow', 'Démarrer', "prCampStatus('" + id + "','active')")) +
     act('edit', 'Modifier', "prOpenCampaign('" + id + "')") + act('list', 'Voir les prospects', "prFilterCampaign('" + id + "')") + (c.status !== 'terminee' ? act('stop', 'Terminer', "prCampStatus('" + id + "','terminee')") : '') + act('delete', 'Supprimer', "prDeleteCampaign('" + id + "')", 'btn--danger') + '</div></div>';
 }

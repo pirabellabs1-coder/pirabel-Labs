@@ -1,7 +1,7 @@
 // ============ BOÎTE MAIL : liste à gauche, message et réponse à droite ============
 var ML = { boxes: null, box: '', filter: 'todo', q: '', list: [], more: false, open: null, dirty: false, seq: 0, searchT: null };
-var ML_MODES = { lecture: 'Lecture seule', brouillon: 'Ayaba prépare, vous envoyez', auto: 'Ayaba répond seule aux cas simples' };
-var ML_CATS = { prospect: 'Prospect', client: 'Client', facture: 'Facture', rendez_vous: 'Rendez-vous', support: 'Support', sensible: 'Sensible', spam: 'Indésirable' };
+var ML_MODES = { lecture: 'Lecture seule', brouillon: 'Ayaba prépare, vous envoyez', auto: 'Ayaba répond seule' };
+var ML_CATS = { prospect: 'Prospect', client: 'Client', facture: 'Facture', rendez_vous: 'Rendez-vous', support: 'Support', collaboration: 'Collaboration', candidature: 'Candidature', partenariat: 'Partenariat', demarchage: 'Démarchage', sensible: 'Sensible', spam: 'Indésirable' };
 function mlEl(id) { return document.getElementById(id); }
 function ic(name) { return '<span class="material-symbols-outlined" aria-hidden="true">' + name + '</span>'; }
 function mlDate(d) {

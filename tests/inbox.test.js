@@ -14,17 +14,17 @@ function match(d, q) {
     if (k === '$or') return v.some((x) => match(d, x));
     const a = get(d, k);
     if (v && typeof v === 'object' && !(v instanceof Date) && Object.keys(v)[0] && Object.keys(v)[0][0] === '$') return Object.entries(v).every(([op, x]) =>
-      op === '$nin' ? !x.includes(a) : op === '$in' ? x.includes(a) : op === '$ne' ? a !== x : op === '$lt' ? a != null && a < x : op === '$gte' ? a != null && a >= x : false);
+      op === '$nin' ? !x.includes(a) : op === '$in' ? x.includes(a) : op === '$ne' ? a !== x : op === '$lt' ? a != null && a < x : op === '$gt' ? a != null && a > x : op === '$gte' ? a != null && a >= x : false);
     return String(a) === String(v);
   });
 }
 function model() {
   const rows = []; let n = 0;
   class M {
-    constructor(d) { Object.assign(this, { status: 'nouveau', attachments: [], draftBody: '', draftSubject: '', references: '', subject: '', text: '', error: '', updatedAt: new Date() }, d); this._id = this._id || 'id' + (++n); }
+    constructor(d) { Object.assign(this, { status: 'nouveau', attachments: [], draftBody: '', draftSubject: '', references: '', subject: '', text: '', error: '', updatedAt: new Date(), createdAt: new Date() }, d); this._id = this._id || 'id' + (++n); }
     async save() { if (!rows.includes(this)) { if (this.mailbox && rows.some((r) => r.mailbox === this.mailbox && r.uid === this.uid)) { const e = new Error('dup'); e.code = 11000; throw e; } rows.push(this); } return this; }
     static async create(d) { return new M(d).save(); }
-    static chain(list) { const c = { sort: () => c, limit: () => c, select: () => c, lean: async () => list, then: (f, r) => Promise.resolve(list).then(f, r) }; return c; }
+    static chain(list) { const c = { sort: () => c, limit: (k) => { if (Array.isArray(list)) list = list.slice(0, k); return c; }, select: () => c, lean: async () => list, then: (f, r) => Promise.resolve(list).then(f, r) }; return c; }
     static find(q) { return M.chain(rows.filter((d) => match(d, q))); }
     static findOne(q) { return M.chain(rows.find((d) => match(d, q)) || null); }
     static findById(id) { return M.findOne({ _id: id }); }
@@ -40,18 +40,21 @@ const Inbound = model(), Mailbox = model(), Sent = model(), Lead = model(), Sett
 stub('models/InboundEmail', Inbound); stub('models/Mailbox', Mailbox); stub('models/SentEmail', Sent); stub('models/Lead', Lead); stub('models/Setting', Setting);
 
 let replyHook = async () => null; const replies = [];
-stub('prospection/engine', { replyFromMailbox: async (m) => { replies.push(m); return replyHook(m); } });
+let outreach = '';
+stub('prospection/engine', { contextFor: async () => outreach, replyFromMailbox: async (m) => { replies.push(m); return replyHook(m); } });
 const mailer = []; let mailerOk = true;
 stub('config/email', { sendEmail: async (to, subject, html, o) => { mailer.push({ to, subject, html, o }); return { ok: mailerOk, errorName: 'x' }; } });
 let answer = {};
 process.env.ANTHROPIC_API_KEY = 'test';
 const prompts = [];
-stub('agents', { AGENCY_KNOWLEDGE: '', callAnthropic: async ({ messages }) => { prompts.push(messages); return answer ? { ok: true, data: { choices: [{ message: { content: JSON.stringify(answer) } }] } } : { ok: false }; } });
+const K = require(path.join(root, 'knowledge'));
+stub('agents', { AGENCY_KNOWLEDGE: K.FACTS, MAIL_PLAYBOOK: K.MAIL_PLAYBOOK, isPublicPrice: K.isPublicPrice, isPublicDelay: K.isPublicDelay, ANTHROPIC_MODEL_PRO: 'pro', ANTHROPIC_MODEL_FAST: 'fast', callAnthropic: async ({ messages }) => { prompts.push(messages); return answer ? { ok: true, data: { choices: [{ message: { content: JSON.stringify(answer) } }] } } : { ok: false }; } });
 const imap = require(path.join(root, 'inbox/imap'));
 let fetched = null; const filed = [];
 const realFetchNew = imap.fetchNew;
 imap.withMailbox = async (box, fn) => fn({});
 imap.fetchNew = async () => { if (fetched instanceof Error) throw fetched; return fetched; };
+let webmail = false; imap.isAnswered = async () => webmail;
 imap.fileReply = async (c, m) => { filed.push(m); };
 const engine = require(path.join(root, 'inbox/engine'));
 const vault = require(path.join(root, 'inbox/vault'));
@@ -219,4 +222,53 @@ test('réponse d’un prospect : rattachée à sa fiche ; « STOP » : aucune r�
   b = await box('auto'); replyHook = async () => ({ optOut: true }); fetched = { uidValidity: '7', messages: [mail(11, { text: 'STOP' })] };
   await engine.syncBox(b._id); assert.strictEqual(Inbound.rows[0].status, 'ignore'); assert.strictEqual(mailer.length, 0);
   replyHook = async () => null;
+});
+
+test('mode auto : collaboration, candidature, partenariat répondus ; démarchage classé sans réponse', async () => {
+  for (const categorie of ['collaboration', 'candidature', 'partenariat', 'support', 'rendez_vous']) {
+    const b = await box('auto'); answer = { ...good, categorie }; fetched = { uidValidity: '7', messages: [mail(11)] };
+    await engine.syncBox(b._id); assert.strictEqual(mailer.length, 1, categorie); assert.strictEqual(Inbound.rows[0].category, categorie);
+  }
+  const b = await box('auto'); answer = { ...good, categorie: 'demarchage' }; fetched = { uidValidity: '7', messages: [mail(11)] };
+  await engine.syncBox(b._id); assert.strictEqual(mailer.length, 0); assert.strictEqual(Inbound.rows[0].status, 'ignore'); assert.strictEqual(Inbound.rows[0].draftBody, '');
+});
+test('engagements : le prix de départ publié passe, tout autre montant attend une personne', () => {
+  for (const ok of ['Un site vitrine démarre à partir de 1 200 €.', 'Pour un site vitrine, c’est à partir de 200 000 FCFA.', 'Nous travaillons avec Next.js. Réservez ici : https://www.pirabellabs.com/rdv.', 'Quels sont votre métier et votre ville ?', 'Le devis est gratuit.', 'Un appel découverte gratuit de 30 minutes.', 'WhatsApp : +33 7 57 75 17 78.', 'Un site vitrine prend en général 3 à 5 semaines.', 'Le devis est établi sous 48 h après un échange.']) assert.ok(!engine.commits(ok), ok);
+  for (const ko of ['à partir de 777 €', 'Comptez 1 200 €.', 'à partir de 1 200 € avec 20 % de remise', 'Votre site sera gratuit.', 'à partir de 1 200 € ou 900 €', 'Appelez le +229 01 23 45 67 89.', 'Le site et le devis : hébergement gratuit',
+    'Votre site sera livré en 3 semaines.', 'C’est d’accord pour nous.', 'Rendez-vous mardi à 10 h.', 'Nous acceptons votre proposition.', 'Il faut 2 à 9 semaines.', 'We will deliver in two weeks.', 'Le site vous coûtera 150 000 F.', 'Environ 200k.', 'Soit 1200 EUR.', 'Un e-commerce complet à partir de 35 000 FCFA.',
+    'Nous démarrons lundi.', 'La maintenance est offerte.', 'We accept your offer.', 'It is free of charge.', 'Écrivez sur t.me/pirate.', 'Voir bit.ly/x', 'Allez sur evil.ai', 'ftp://x', 'pirabellabs.com.evil.ai',
+    'Comptez deux cent mille FCFA.', 'Un million FCFA.', 'Ce sera mille deux cents €.', 'Le site sera prêt en janvier.', 'Le premier mars.', 'À quinze heures.', 'Sous huit jours.', 'Vous êtes retenu pour cette mission.']) assert.ok(engine.commits(ko), ko);
+  const t0 = Date.now(); for (const s of ['à partir de 1', 'devis découverte ', '1 ', '+33 7 ']) engine.commits(s.repeat(8000 / s.length)); assert.ok(Date.now() - t0 < 1000);
+});
+test('réponse non partie faute de temps : envoyée à la relève suivante, jamais après 24 h ni après passage en mode auto', async () => {
+  const b = await box('auto', { hourlyCap: 0 }); fetched = { uidValidity: '7', messages: [mail(11)] };
+  await engine.syncBox(b._id); assert.strictEqual(mailer.length, 0); assert.strictEqual(Inbound.rows[0].status, 'brouillon');
+  b.hourlyCap = 15; fetched = { uidValidity: '7', messages: [] };
+  Inbound.rows[0].receivedAt = new Date(Date.now() - 2 * 86400000); await engine.syncBox(b._id); assert.strictEqual(mailer.length, 0);
+  Inbound.rows[0].receivedAt = new Date(); await engine.syncBox(b._id); assert.strictEqual(mailer.length, 1);
+  const c = await box('brouillon'); fetched = { uidValidity: '7', messages: [mail(11)] }; await engine.syncBox(c._id);
+  c.mode = 'auto'; fetched = { uidValidity: '7', messages: [] }; await engine.syncBox(c._id); assert.strictEqual(mailer.length, 0);
+});
+test('réponse à notre prospection : l’agent voit ce que nous avions écrit', async () => {
+  outreach = 'Entreprise que NOUS avons contactée la première : Salon Léa\n'; prompts.length = 0;
+  const b = await box('auto'); fetched = { uidValidity: '7', messages: [mail(11)] }; await engine.syncBox(b._id); outreach = '';
+  assert.match(JSON.stringify(prompts[0]), /Salon Léa/); assert.match(JSON.stringify(prompts[0]), /COMMENT RÉPONDRE SELON LE TYPE/);
+});
+test('réponse en attente : annulée si la personne a réécrit ou si l’équipe a déjà répondu', async () => {
+  const late = async (change) => {
+    const b = await box('auto', { hourlyCap: 0 }); fetched = { uidValidity: '7', messages: [mail(11)] }; await engine.syncBox(b._id);
+    b.hourlyCap = 15; Inbound.rows[0].createdAt = new Date(Date.now() - 600000); fetched = { uidValidity: '7', messages: [] }; await change(b); await engine.syncBox(b._id);
+    webmail = false; return mailer.map((m) => m.o.headers['In-Reply-To']);
+  };
+  assert.deepStrictEqual(await late(async () => {}), ['<11@x>']);
+  assert.deepStrictEqual(await late(async () => { webmail = true; }), []);
+  assert.deepStrictEqual(await late(async () => { await Sent.create({ to: 'client@exemple.test' }); }), []);
+  assert.deepStrictEqual(await late(async () => { answer = { ...good, categorie: 'sensible' }; fetched = { uidValidity: '7', messages: [mail(12, { text: 'Je suis très déçu.' })] }; }), []);
+});
+test('un expéditeur qui inonde la boîte ne bloque pas les autres', async () => {
+  const b = await box('auto', { hourlyCap: 15 });
+  for (let i = 0; i < 22; i++) await Inbound.create({ boxId: b._id, uid: 100 + i, mailbox: 'm' + i, fromEmail: 'spam@exemple.test', status: 'brouillon', autoEligible: true, draftBody: 'Merci.', receivedAt: new Date(Date.now() - 3600000), verified: true });
+  await Inbound.create({ boxId: b._id, uid: 200, mailbox: 'z', fromEmail: 'client@exemple.test', status: 'brouillon', autoEligible: true, draftBody: 'Merci.', receivedAt: new Date(), verified: true });
+  fetched = { uidValidity: '7', messages: [] }; await engine.syncBox(b._id); await engine.syncBox(b._id);
+  assert.strictEqual(mailer.filter((m) => m.to === 'client@exemple.test').length, 1); assert.ok(mailer.length <= 3, String(mailer.length));
 });

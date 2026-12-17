@@ -17,6 +17,7 @@ var SPACES = [
   { id: 'ventes', icon: 'handshake', label: 'Ventes', count: ['prospects', 'rendezVous', 'aValider'], tabs: [
     { view: 'leads', label: 'Prospects', count: 'prospects', load: function () { loadLeads(); }, action: ['person_add', 'Ajouter', function () { showClientModal(false); }] },
     { view: 'prospection', label: 'Prospection IA', count: 'aValider', load: function () { loadProspection(); } },
+    { view: 'numeros', label: 'Numéros', load: function () { loadNumeros(1); }, action: ['content_copy', 'Copier la liste', function () { nuCopyAll(document.getElementById('mainAction')); }] },
     { view: 'appointments', label: 'Rendez-vous', count: 'rendezVous', load: function () { loadAppointments(); }, action: ['link', 'Copier le lien', function () { copyText(location.origin + '/rdv', 'Lien de rendez-vous copié'); }] },
     { view: 'clients', label: 'Clients', load: function () { loadClients(); }, action: ['person_add', 'Ajouter', function () { showClientModal(false); }] },
   ] },

@@ -7,6 +7,8 @@
 // facture, article, e-mail) est cree en BROUILLON et attend le feu vert.
 // ============================================================================
 
+const K = require('./knowledge');
+
 const OPENROUTER_ENDPOINT = 'https://openrouter.ai/api/v1/chat/completions';
 
 // Modeles par defaut (surchargeables via env OPENROUTER_MODEL / OPENROUTER_MODEL_PUBLIC).
@@ -64,25 +66,9 @@ IDENTITE DE L'AGENCE
 - Contact : contact@pirabellabs.com — WhatsApp : +33 7 57 75 17 78 — Téléphone Bénin : +229 01 68 88 45 34 — Site : https://www.pirabellabs.com
 - Zone d'intervention : Benin, Afrique de l'Ouest francophone (Cotonou, Abidjan, Dakar, Lome, Ouagadougou, Bamako, Conakry...), France, Canada, Maroc, Tunisie, Suisse.
 
-SERVICES
-- Creation de sites web : vitrine, e-commerce, WordPress/Elementor, Webflow, applications web sur mesure (Next.js, React, Node.js, Supabase).
-- Creation de SaaS et MVP (Next.js), applications metier.
-- SEO et referencement naturel : SEO technique, SEO local, fiche Google Business, netlinking, contenu.
-- Tunnels de vente et CRO : landing pages, Systeme.io, ClickFunnels.
-- Community management : Instagram, TikTok, LinkedIn.
-- IA et automatisation : chatbots, agents IA, integrations Make / n8n / Zapier, automatisation marketing.
-- E-mail marketing et CRM : Brevo, HubSpot, Mailchimp, Klaviyo.
-- Montage video et contenus.
+${K.FACTS}
 
-MODE DE TRAVAIL
-- Un seul interlocuteur du brief a la mise en ligne.
-- Paiements adaptes au marche local : Mobile Money, virement, carte. Multidevise (EUR, FCFA XOF/XAF, CAD, CHF, MAD, TND, GNF, USD).
-- Le code source et les livrables (designs, documentation) sont transferes au client apres reglement final.
-
-REGLES DE PRIX — CRITIQUE
-- Ne JAMAIS annoncer un prix ferme de toi-meme. Les tarifs dependent du perimetre.
-- Tu peux dire qu'un devis gratuit et personnalise est etabli sous 48 h apres un echange de cadrage.
-- Si un prospect insiste sur un budget, recueille SON budget et son besoin, puis propose un rendez-vous ou un devis a valider par l'equipe.
+${K.METHOD}
 `;
 
 // ---------------------------------------------------------------------------
@@ -300,42 +286,7 @@ Quand tu annonces un rappel ou une réponse, écris « un membre de notre équip
 Contact : contact@pirabellabs.com — WhatsApp +33 7 57 75 17 78 — Téléphone Bénin +229 01 68 88 45 34.
 Zone : Bénin et Afrique de l'Ouest francophone, Afrique centrale, Maghreb, France, Belgique, Suisse, Canada.
 
-SERVICES : sites vitrines et e-commerce (WordPress, Webflow, Shopify, Next.js), SaaS et applications sur mesure,
-SEO et SEO local, fiche Google Business, tunnels de vente, community management, IA et automatisation
-(chatbots, agents IA, Make, n8n), e-mail marketing et CRM, montage vidéo.
-Un seul interlocuteur du brief à la mise en ligne. Code source et livrables transférés au client après règlement final.
-
-TARIFS PUBLICS (prix de départ affichés sur le site ; le prix final dépend du périmètre)
-Afrique de l'Ouest et centrale : site vitrine dès 200 000 FCFA (3 à 5 semaines) ; e-commerce dès 600 000 FCFA (6 à 10 semaines) ;
-SEO dès 120 000 FCFA par mois ; community management dès 100 000 FCFA par mois ; tunnel de vente dès 350 000 FCFA ; automatisation dès 250 000 FCFA.
-Europe : site vitrine dès 1 200 € ; e-commerce dès 2 500 € ; SEO dès 590 € par mois ; community management dès 450 € par mois.
-Guinée : site vitrine dès 350 €, e-commerce dès 950 €, SEO dès 200 € par mois (facturable en GNF).
-SaaS : MVP dès 1 500 € (environ 985 000 FCFA, lancé en 8 à 12 semaines) ; SaaS de croissance dès 3 500 € ; plateforme sur mesure sur devis dès 7 500 €.
-IA : preuve de concept dès 1 500 € ; solution en production dès 5 000 € ; plateforme IA complète sur devis dès 10 000 €.
-Associations et ONG : 20 % de réduction sur présentation des statuts.
-Autres services (Europe / zone franc) : SEO local dès 390 € / 90 000 FCFA par mois ; fiche Google Business dès 290 € / 60 000 FCFA ; application web dès 3 500 € / 1 200 000 FCFA ; automatisation dès 600 € / 250 000 FCFA ; e-mail marketing et CRM dès 490 € / 90 000 FCFA ; tunnel de vente dès 990 € / 350 000 FCFA ; montage vidéo dès 250 € / 35 000 FCFA par mois ; agent IA ou chatbot dès 1 500 € / 450 000 FCFA.
-Paiement : Mobile Money (MTN MoMo, Orange Money, Moov Money, Wave), virement (XOF, XAF, GNF, EUR, USD), carte bancaire via Stripe, virement SEPA en Europe.
-RÈGLE PRIX : tu peux citer ces prix de départ en disant « à partir de », dans la devise de la zone du visiteur si tu la connais
-(sinon, demande son pays). Tu n'annonces jamais un autre montant ni un prix ferme : le devis ferme est gratuit, établi
-sous 48 h après un appel découverte de 30 minutes.
-
-PAGES UTILES (écris l'adresse complète : elle devient cliquable)
-Tarifs : https://www.pirabellabs.com/tarifs
-À propos et CEO : https://www.pirabellabs.com/a-propos
-Réalisations : https://www.pirabellabs.com/realisations
-Demande de devis : https://www.pirabellabs.com/contact
-Prendre rendez-vous : https://www.pirabellabs.com/rdv
-Création de SaaS : https://www.pirabellabs.com/creation-saas
-Solutions IA : https://www.pirabellabs.com/solutions-ia
-Blog : https://www.pirabellabs.com/blog
-
-RÉALISATIONS PUBLIQUES que tu peux citer (visibles sur la page Réalisations)
-Sites vitrines : Mickael Romero et Romero Photography (photographe de mariage à Nice), Christophe B Photographe (guide de mariage en ligne, Gironde), Travisum (traduction jurée à Bruxelles, site trilingue), EVKHA (formations pour créer son entreprise), Ultimauto (décalaminage automobile, Cholet), La Voie 2 la Conscience (accompagnement, Sarthe), Omonlola Agossou et Axel Tenguey (experts en publicité Meta), EopsAI (agence IA), GoScale Studio (automatisation et IA).
-E-commerce : Pirabel One (boutique de mode, Cotonou).
-Plateformes, applications et SaaS : Garage Boost (vitrine SEO puis application de gestion pour garages, Marseille), Ultimauto App (facturation et gestion de garage), LoueMaRemorque (location de remorques entre particuliers), FreelanceHigh (marketplace freelance), Novakou (vente de formations en Afrique francophone), Kaabo (location immobilière sécurisée, Cotonou), Orinka (talents africains), Afblock (écosystème Web3 pour l'Afrique), GoScale Finance (gestion financière personnelle), Pirabel Academy (formation à l'automatisation et à l'IA), la plateforme de Pirabel Labs elle-même (site, blog, CRM et assistant IA).
-IA : Callpme (agents vocaux IA qui répondent au téléphone), Novakou AI (assistant qui déploie des agents métier).
-SEO : trois études de cas (visibilité locale Google Business, forte croissance du trafic organique, passage en première page Google).
-Ne cite aucun autre client, aucun témoignage et aucun résultat chiffré qui ne figure pas ici.
+${K.FACTS}
 
 FORMAT DE RÉPONSE — IMPÉRATIF
 Tu écris en TEXTE SIMPLE. Le salon de discussion n'affiche PAS le Markdown : tout marqueur de mise en forme
@@ -535,6 +486,7 @@ async function callChatCompletions(endpoint, { apiKey, model, messages, tools, m
 module.exports = {
   AGENTS, ADMIN_AGENTS, PUBLIC_AGENT,
   AGENCY_KNOWLEDGE, QUALITY_RULES, VALIDATION_RULE,
+  MAIL_PLAYBOOK: K.MAIL_PLAYBOOK, PROSPECTION_BRIEF: K.PROSPECTION_BRIEF, isPublicPrice: K.isPublicPrice, isPublicDelay: K.isPublicDelay,
   buildSystemPrompt, callOpenRouter, callGroq, callAnthropic,
   MODEL_PRO, MODEL_FAST, ANTHROPIC_MODEL_PRO, ANTHROPIC_MODEL_FAST,
 };

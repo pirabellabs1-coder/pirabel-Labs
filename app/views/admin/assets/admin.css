@@ -362,4 +362,13 @@ input[type="checkbox"], input[type="radio"] { accent-color: var(--accent); width
 .pr-grid-form{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,11rem),1fr));gap:0 .8rem}
 .pr-grid-form label{display:block;font-family:var(--font-ui);font-size:.76rem;font-weight:600;color:var(--text-muted);margin:.7rem 0 .3rem}
 .pr-dl{display:grid;grid-template-columns:minmax(7rem,auto) minmax(0,1fr);gap:.35rem .8rem;font-size:.85rem;margin:0}
-.pr-dl dt{color:var(--text-muted)} .pr-dl dd{margin:0;overflow-wrap:anywhere}
+.pr-dl dt{color:var(--text-muted)} .pr-dl dd{margin:0;overflow-wrap:anywhere}/* Numéros */
+.nu-name { border: 0; padding: 0; background: none; color: var(--text); font-weight: 600; text-align: left; cursor: pointer; } .nu-name:hover { text-decoration: underline; }
+.nu-tel { font-variant-numeric: tabular-nums; white-space: nowrap; }
+.nu-actions { flex-wrap: nowrap; }
+@media (max-width: 900px) {
+  .nu-table, .nu-table tbody { display: block; } .nu-table thead { display: none; }
+  .nu-table tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0.6rem; padding: 0.9rem; border-bottom: 1px solid var(--border); }
+  .nu-table tr:last-child { border-bottom: 0; } .nu-table td { padding: 0; border: 0; white-space: normal; }
+  .nu-table td:nth-child(-n+2), .nu-table td[colspan] { grid-column: 1 / -1; }
+}

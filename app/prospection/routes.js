@@ -8,6 +8,8 @@ const crypto = require('crypto');
 const express = require('express');
 const core = require('./core');
 const engine = require('./engine');
+const phones = require('./phones');
+const { tradeOf } = require('./trades');
 const Prospect = require('../models/Prospect');
 const ProspectCampaign = require('../models/ProspectCampaign');
 const ProspectRun = require('../models/ProspectRun');
@@ -188,7 +190,8 @@ module.exports = function registerProspection(app, deps) {
   // ------------------------------------------------------------------ prospects
   app.get('/api/admin/prospection/prospects', ...A, async (req, res) => {
     try {
-      const f = { isTest: req.query.test === '1' ? true : { $ne: true } };
+      // La liste ne montre que les entreprises joignables par e-mail ; les autres sont dans « Numéros ».
+      const f = req.query.test === '1' ? { isTest: true } : { isTest: { $ne: true }, email: { $ne: '' } };
       if (req.query.campaignId && RX_ID.test(String(req.query.campaignId))) f.campaignId = String(req.query.campaignId);
       const st = String(req.query.status || '');
       if (st && Prospect.STATUTS.includes(st)) f.status = st;
@@ -215,7 +218,7 @@ module.exports = function registerProspection(app, deps) {
       o.emails = (o.emails || []).map((e) => Object.assign({}, e, { resendId: undefined }));
       res.json({
         prospect: o, campaign: campaign ? { _id: campaign._id, name: campaign.name, sector: campaign.sector, isTest: !!campaign.isTest, followUps: campaign.followUps } : null,
-        nextStep: engine.nextStepOf(p), preview, whatsappUrl: core.whatsappUrl(p.phone, p.name),
+        nextStep: engine.nextStepOf(p), preview, whatsappUrl: p.telType === 'fixe' && !p.telWhatsApp ? '' : core.whatsappUrl(p),
       });
     } catch (e) { fail(res, e, 'prospect'); }
   });
@@ -328,6 +331,75 @@ module.exports = function registerProspection(app, deps) {
       await p.deleteOne();
       res.json({ success: true });
     } catch (e) { fail(res, e, 'prospect.delete'); }
+  });
+
+  // ------------------------------------------------------------------ numéros : écrire ou appeler soi-même
+  const TEL_STATUSES = ['', 'contacte', 'interesse', 'pas_interesse'];
+  app.get('/api/admin/prospection/phones', ...A, async (req, res) => {
+    try {
+      await engine.tidyProspects().catch((e) => console.error('[prospection.tidy]', e.message));
+      const base = { isTest: { $ne: true }, tel: { $gt: '' }, status: { $ne: 'desinscrit' } };
+      const todo = { telStatus: { $in: ['', null] }, status: { $nin: ['desinscrit', 'pas_interesse', 'converti'] } };
+      const f = { ...base };
+      const view = String(req.query.view || 'todo');
+      if (view === 'todo') Object.assign(f, todo);
+      else if (TEL_STATUSES.includes(view) && view) f.telStatus = view;
+      if (['mobile', 'fixe'].includes(String(req.query.type))) f.telType = req.query.type === 'fixe' ? 'fixe' : { $ne: 'fixe' };
+      if (req.query.mail === 'sans') f.email = '';
+      const qs = sanitize(String(req.query.q || ''), 80);
+      if (qs) {
+        const rx = new RegExp(escRx(qs), 'i'); const digits = qs.replace(/\D/g, '').replace(/^0+/, '');
+        f.$or = [{ name: rx }, { city: rx }].concat(digits.length >= 4 ? [{ tel: new RegExp(digits) }] : []);
+      }
+      const all = req.query.all === '1';
+      const page = intIn(req.query.page, 1, 1000, 1);
+      const size = all ? 2000 : 50;
+      const [items, total, left] = await Promise.all([
+        Prospect.find(f).select('name city category placeId website email tel telType telWhatsApp telStatus telAt telBy audit rating reviewsCount').sort({ telWhatsApp: -1, telType: -1, score: -1, _id: 1 }).skip(all ? 0 : (page - 1) * size).limit(size).lean(),
+        Prospect.countDocuments(f), Prospect.countDocuments({ ...base, ...todo }),
+      ]);
+      res.set('Cache-Control', 'no-store').json({
+        phones: items.map((p) => Object.assign({ id: p._id, name: p.name, city: p.city, trade: tradeOf(p).one, tel: p.tel, label: phones.pretty(p.tel) }, all ? {} : {
+          type: p.telType, whatsapp: !!p.telWhatsApp, email: p.email, website: p.website, status: p.telStatus || '', at: p.telAt, by: p.telBy,
+          wa: p.telType === 'fixe' && !p.telWhatsApp ? '' : core.whatsappUrl(p),
+        })), total, todo: left, page, pages: Math.max(1, Math.ceil(total / size)),
+      });
+    } catch (e) { fail(res, e, 'phones'); }
+  });
+  // Suivi d'un numéro. « Intéressé » crée la fiche dans Prospects ; un refus arrête aussi les e-mails.
+  app.post('/api/admin/prospection/phones/:id', ...A, async (req, res) => {
+    try {
+      const p = await loadProspect(req, res); if (!p) return;
+      const status = String((req.body || {}).status || '');
+      if (!TEL_STATUSES.includes(status)) return res.status(400).json({ error: 'Statut invalide.' });
+      if (p.isTest || !p.tel || p.status === 'desinscrit') return res.status(400).json({ error: 'Cette fiche n’a pas de numéro utilisable.' });
+      const before = p.telStatus || '';
+      // Un collègue a changé le suivi entre-temps : on ne l'écrase pas.
+      if (typeof req.body.from === 'string' && req.body.from !== before) return res.status(409).json({ error: 'Le suivi de ce numéro vient d’être modifié. La liste est actualisée.' });
+      p.telStatus = status; p.telAt = status ? new Date() : null;
+      p.telBy = status ? String(req.user.name || req.user.email || '').slice(0, 120) : '';
+      if (status === 'interesse' || status === 'pas_interesse') {
+        if (status === 'interesse') {
+          const campaign = p.campaignId ? await ProspectCampaign.findById(p.campaignId).lean() : null;
+          await engine.upsertLeadFromProspect(p, campaign, 'intéressé, contacté au ' + phones.pretty(p.tel), 'qualifie');
+        }
+        if (p.status !== 'converti') p.status = status;
+        p.nextActionAt = null;
+      } else if (['interesse', 'pas_interesse'].includes(before) && p.status === before) {
+        // Choix corrigé : la fiche reprend sa place, les relances déjà arrêtées ne repartent pas.
+        const sent = (p.emails || []).filter((e) => e.sentAt && !e.test && !e.error).length;
+        const undo = status === '';                              // clic par erreur : la fiche repart ; sinon l'équipe suit elle-même
+        p.status = undo && !sent && !(p.audit && p.audit.done) ? 'nouveau' : !p.email ? 'sans_email' : ['qualifie', 'contacte', 'relance_1', 'relance_2'][Math.min(sent, 3)];
+        p.nextActionAt = undo && p.email && !sent ? new Date() : null;
+      }
+      p.lastActionAt = new Date();
+      await p.save();
+      // Même numéro sur plusieurs fiches : on n'écrit pas deux fois à la même personne.
+      await Prospect.updateMany({ _id: { $ne: p._id }, tel: p.tel, isTest: { $ne: true } }, { $set: { telStatus: status, telAt: p.telAt, telBy: p.telBy } });
+      if (status === 'interesse' || status === 'pas_interesse') await Prospect.updateMany({ _id: { $ne: p._id }, tel: p.tel, isTest: { $ne: true }, status: { $in: engine.OPEN_STATUSES } }, { $set: { status: status === 'interesse' ? 'repondu' : status, nextActionAt: null } });
+      if (p.email && (status === 'interesse' || status === 'pas_interesse')) await engine.stopAllWithEmails([p.email], 'repondu', p._id);
+      res.json({ success: true, status, leadId: p.leadId || null });
+    } catch (e) { fail(res, e, 'phone.status'); }
   });
 
   // Prospect de test : analyse réelle + rédaction immédiate.

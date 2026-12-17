@@ -29,7 +29,13 @@ const prospectSchema = new mongoose.Schema({
   name: { type: String, required: true, trim: true, maxlength: 200 },
   address: { type: String, default: '', maxlength: 300 },
   city: { type: String, default: '', maxlength: 100 },
-  phone: { type: String, default: '', maxlength: 40 },
+  phone: { type: String, default: '', maxlength: 40 },          // numéro tel que publié
+  tel: { type: String, maxlength: 20 },                         // au format international ; absent : pas encore lu ; vide : inutilisable
+  telType: { type: String, default: '', enum: ['', 'mobile', 'fixe'] },
+  telWhatsApp: { type: Boolean, default: false },               // l'entreprise publie un lien WhatsApp vers ce numéro
+  telStatus: { type: String, default: '', enum: ['', 'contacte', 'interesse', 'pas_interesse'] }, // suivi de l'espace « Numéros »
+  telAt: { type: Date },
+  telBy: { type: String, default: '', maxlength: 120 },
   website: { type: String, default: '', maxlength: 500 },
   mapsUrl: { type: String, default: '', maxlength: 500 },
   category: { type: String, default: '', maxlength: 60 },     // métier « cle=valeur » OpenStreetMap (ex. amenity=restaurant)
@@ -79,6 +85,7 @@ prospectSchema.pre('save', function (next) { this.updatedAt = new Date(); next()
 prospectSchema.index({ status: 1, nextActionAt: 1 });
 prospectSchema.index({ campaignId: 1, status: 1 });
 prospectSchema.index({ email: 1 });
+prospectSchema.index({ tel: 1 });
 prospectSchema.index({ 'emails.resendId': 1 });
 prospectSchema.index({ 'emails.sentAt': 1 });
 

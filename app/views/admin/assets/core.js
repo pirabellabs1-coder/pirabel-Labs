@@ -36,7 +36,9 @@ async function api(path, opts) {
   let data = {};
   try { data = text ? JSON.parse(text) : {}; } catch (e) { /* réponse non-JSON */ }
   if (!res.ok) {
-    throw new Error(data.error || ('Erreur ' + res.status + (res.statusText ? ' ' + res.statusText : '') + ' sur ' + path));
+    var err = new Error(data.error || ('Erreur ' + res.status + (res.statusText ? ' ' + res.statusText : '') + ' sur ' + path));
+    err.status = res.status;
+    throw err;
   }
   return data;
 }

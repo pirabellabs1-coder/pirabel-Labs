@@ -106,6 +106,16 @@
       <div class="table-wrap"><table class="table"><thead><tr><th>Contact</th><th>Ville</th><th>Niche</th><th>Téléphone</th><th>Statut</th><th>Ajouté</th></tr></thead><tbody id="leadsTableBody"></tbody></table></div>
     </div>
     <div class="view" data-view="prospection"><div id="prRoot"><div class="empty">Chargement…</div></div></div>
+    <div class="view" data-view="numeros">
+      <div class="filters">
+        <div class="search-wrap"><span class="material-symbols-outlined" aria-hidden="true">search</span><input class="search-input" type="search" aria-label="Rechercher un numéro" placeholder="Nom, ville, numéro" oninput="nuSearch(this.value)"></div>
+        <div class="segmented" role="group" aria-label="Filtrer"><button type="button" class="is-active" aria-pressed="true" onclick="nuFilter('todo',this)">À contacter</button><button type="button" aria-pressed="false" onclick="nuFilter('contacte',this)">Contactés</button><button type="button" aria-pressed="false" onclick="nuFilter('interesse',this)">Intéressés</button><button type="button" aria-pressed="false" onclick="nuFilter('pas_interesse',this)">Refus</button><button type="button" aria-pressed="false" onclick="nuFilter('all',this)">Tous</button></div>
+        <select class="filter" aria-label="Type de numéro" onchange="nuType(this.value)"><option value="">Mobiles et fixes</option><option value="mobile">Mobiles</option><option value="fixe">Fixes</option></select>
+        <span id="nuCount" class="count-line" role="status"></span>
+      </div>
+      <div class="table-wrap"><table class="table nu-table"><thead><tr><th scope="col">Entreprise</th><th scope="col">Numéro</th><th scope="col">Suivi</th><th scope="col"><span class="sr-only">Actions</span></th></tr></thead><tbody id="nuBody"><tr><td colspan="4" class="empty">Chargement…</td></tr></tbody></table></div>
+      <div class="pr-pager" id="nuPager"></div>
+    </div>
     <div class="view" data-view="appointments">
       <div class="filters">
         <div class="segmented" id="apptFilters" role="group" aria-label="Filtrer"><button type="button" class="is-active" onclick="loadAppointments('',this)">Tous</button><button type="button" onclick="loadAppointments('demande',this)">Nouveaux</button><button type="button" onclick="loadAppointments('confirme',this)">Confirmés</button><button type="button" onclick="loadAppointments('effectue',this)">Effectués</button></div>

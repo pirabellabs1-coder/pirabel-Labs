@@ -23,7 +23,7 @@ const inboundEmailSchema = new mongoose.Schema({
   automated: { type: Boolean, default: false },        // en-têtes auto (bulk, auto-submitted, no-reply)
 
   // Tri par l'IA
-  category: { type: String, default: 'autre', enum: ['prospect', 'client', 'facture', 'rendez_vous', 'support', 'spam', 'sensible', 'autre'] },
+  category: { type: String, default: 'autre', enum: ['prospect', 'client', 'facture', 'rendez_vous', 'support', 'collaboration', 'candidature', 'partenariat', 'demarchage', 'spam', 'sensible', 'autre'] },
   qualification: { type: String, default: 'non_evalue', enum: ['chaud', 'tiede', 'froid', 'non_evalue'] },
   summary: { type: String, default: '', maxlength: 2000 },
   leadId: { type: mongoose.Schema.Types.ObjectId, ref: 'Lead', default: null },

@@ -6,7 +6,7 @@ const crypto = require('crypto');
 
 const ASSETS = path.join(__dirname, 'assets');
 // L'ordre compte : core d'abord, shell en dernier.
-const SCRIPTS = ['core', 'accueil', 'mail', 'messagerie', 'ventes', 'prospection', 'projets', 'finances', 'contenu', 'equipe', 'assistant', 'shell'];
+const SCRIPTS = ['core', 'accueil', 'mail', 'messagerie', 'ventes', 'prospection', 'numeros', 'projets', 'finances', 'contenu', 'equipe', 'assistant', 'shell'];
 
 let html = null;
 function adminPage() {

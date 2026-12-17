@@ -196,6 +196,15 @@ async function read(client, { folder, uid }) {
   return inFolder(client, f[folder] || 'INBOX', async () => (await fetchFull(client, [uid]))[0]);
 }
 
+// Le message a-t-il déjà reçu une réponse depuis le webmail ?
+async function isAnswered(client, { uid, mailbox }) {
+  return inFolder(client, 'INBOX', async () => {
+    if (!String(mailbox || '').endsWith(String(client.mailbox.uidValidity))) return true;      // boîte recréée : on s'abstient
+    const m = await client.fetchOne(String(uid), { flags: true }, { uid: true });
+    return !m || !!(m.flags && m.flags.has('\\Answered'));
+  });
+}
+
 // Copie d'une réponse dans « Envoyés » et marquage du message d'origine, pour que le webmail reste à jour.
 async function fileReply(client, { from, to, subject, text, html, messageId, inReplyTo, references, uid, uidValidity }) {
   const f = await folders(client);
@@ -209,4 +218,4 @@ async function fileReply(client, { from, to, subject, text, html, messageId, inR
   });
 }
 
-module.exports = { withMailbox, test, explain, userError, fetchNew, search, read, fileReply, normalize, parseAddress, htmlToText, isVerified, resolveHost, NOREPLY_RX, clean };
+module.exports = { withMailbox, test, explain, userError, fetchNew, search, read, isAnswered, fileReply, normalize, parseAddress, htmlToText, isVerified, resolveHost, NOREPLY_RX, clean };

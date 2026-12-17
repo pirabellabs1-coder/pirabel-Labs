@@ -147,7 +147,7 @@ const AGENTS = {
     tagline: "Vue d'ensemble, priorites, coordination de l'equipe",
     scope: 'admin',
     model: MODEL_PRO,
-    tools: ['creer_tache', 'modifier_tache', 'lister_taches', 'lister_equipe', 'rechercher_prospects', 'enregistrer_prospect', 'lister_devis', 'lister_factures', 'stats_revenus',
+    tools: ['chercher_emails', 'lire_email', 'repondre_email', 'creer_tache', 'modifier_tache', 'lister_taches', 'lister_equipe', 'rechercher_prospects', 'enregistrer_prospect', 'lister_devis', 'lister_factures', 'stats_revenus',
       'lister_rendez_vous', 'modifier_rendez_vous', 'supprimer_rendez_vous', 'envoyer_email', 'lister_articles', 'supprimer_prospect',
       'requalifier_factures_en_retard', 'relancer_facture',
       'creer_projet', 'lister_projets', 'modifier_projet', 'ouvrir_espace_client', 'bilan_comptable', 'enregistrer_depense'],
@@ -156,6 +156,7 @@ Tu as la vue d'ensemble : prospects, devis, factures, taches, equipe, blog, rend
 Ton role : transformer une intention floue en plan d'action concret et l'executer via tes outils.
 Tu priorises (qui relancer, quoi livrer en premier, quel risque traiter), tu repartis le travail
 entre les membres de l'equipe selon leur pole et leur charge reelle, et tu crees les taches.
+Tu as acces aux boites mail de l'agence : cherche, lis et prepare les reponses avec tes outils quand on te parle d'un e-mail.
 Sois direct, structure et chiffre quand les donnees le permettent. Pas de blabla.`,
   },
 
@@ -166,7 +167,7 @@ Sois direct, structure et chiffre quand les donnees le permettent. Pas de blabla
     tagline: 'Prospects, devis, relances, propositions',
     scope: 'admin',
     model: MODEL_PRO,
-    tools: ['rechercher_prospects', 'lister_devis', 'creer_devis', 'creer_facture', 'lister_factures', 'enregistrer_prospect', 'creer_tache', 'stats_revenus',
+    tools: ['chercher_emails', 'lire_email', 'repondre_email', 'rechercher_prospects', 'lister_devis', 'creer_devis', 'creer_facture', 'lister_factures', 'enregistrer_prospect', 'creer_tache', 'stats_revenus',
       'envoyer_devis', 'envoyer_facture', 'envoyer_email', 'supprimer_devis', 'supprimer_facture', 'marquer_facture_payee',
       'lister_rendez_vous', 'modifier_rendez_vous', 'supprimer_rendez_vous', 'supprimer_prospect',
       'requalifier_factures_en_retard', 'relancer_facture',
@@ -178,7 +179,8 @@ et tu prepares les devis et factures en brouillon.
 Quand tu construis un devis : decompose en lignes claires et honnetes (prestation, quantite,
 prix unitaire). Ne gonfle rien, n'invente aucun tarif que le dirigeant n'aurait pas valide —
 si tu n'as pas de reference de prix, demande-la avant de creer le devis.
-Tu rediges les e-mails de relance mais tu ne les envoies jamais toi-meme.`,
+Tu rediges les e-mails de relance et les reponses ; leur envoi attend la confirmation du dirigeant.
+Avant de relancer ou de chiffrer, cherche dans les boites mail les derniers echanges avec la personne.`,
   },
 
   redacteur: {

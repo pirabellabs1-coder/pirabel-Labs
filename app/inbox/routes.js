@@ -1,151 +1,210 @@
 // ============================================================================
-// BOÎTE MAIL IA — routes
-//   Admin (auth + adminOnly) : /api/admin/inbox/*
-//   Cron sécurisé : GET /api/cron/inbox  (Authorization: Bearer <CRON_SECRET>
-//                   ou ?secret=<CRON_SECRET> pour un planificateur externe)
+// MESSAGERIE — routes
+//   Admin : /api/admin/mail/*       Cron : GET /api/cron/inbox (Bearer CRON_SECRET)
 // ============================================================================
 const crypto = require('crypto');
-const engine = require('./engine');
 const InboundEmail = require('../models/InboundEmail');
+const Mailbox = require('../models/Mailbox');
+const engine = require('./engine');
+const imap = require('./imap');
+const vault = require('./vault');
+const { access, remember } = require('./tools');
 
 const RX_ID = /^[a-f0-9]{24}$/i;
+const MODES = ['lecture', 'brouillon', 'auto'];
+const TODO = ['nouveau', 'brouillon', 'erreur'];
+const HTTP_BUDGET = 20000;      // API Gateway coupe à 30 s
+
 function safeEqual(a, b) {
   const x = Buffer.from(String(a || '')); const y = Buffer.from(String(b || ''));
   return x.length === y.length && crypto.timingSafeEqual(x, y);
 }
 
-module.exports = function registerInbox(app, deps) {
-  const { auth, adminOnly, rateLimit, sanitize } = deps;
+module.exports = function registerInbox(app, { auth, adminOnly, rateLimit }) {
   const A = [auth, adminOnly];
-  const pollLimiter = rateLimit({ windowMs: 5 * 60 * 1000, max: 20, keyPrefix: 'inbox-poll', message: 'Trop de relèves : patientez une minute.' });
-  const cronLimiter = rateLimit({ windowMs: 60 * 1000, max: 12, keyPrefix: 'inbox-cron', message: 'Trop de requêtes.' });
+  const limit = (key, max, min = 5) => rateLimit({ windowMs: min * 60 * 1000, max, keyPrefix: 'mail-' + key, message: 'Trop de demandes : patientez un instant.' });
+  const live = limit('live', 60); const ai = limit('ai', 30); const connect = limit('connect', 10, 15); const cron = limit('cron', 12, 1);
 
-  const summary = (d) => ({
-    _id: d._id, fromEmail: d.fromEmail, fromName: d.fromName, subject: d.subject, snippet: d.snippet,
-    category: d.category, qualification: d.qualification, status: d.status, flagged: d.flagged,
-    autoEligible: d.autoEligible, hasDraft: !!d.draftBody, leadId: d.leadId || null,
-    receivedAt: d.receivedAt, repliedAt: d.repliedAt, replyMode: d.replyMode, readByAdmin: d.readByAdmin, error: d.error,
-  });
-  const fail = (res, e, label) => { console.error('[inbox.' + label + ']', e && e.message); return res.status(500).json({ error: 'Erreur serveur.' }); };
-  async function load(req, res) {
-    if (!RX_ID.test(req.params.id || '')) { res.status(400).json({ error: 'Identifiant invalide.' }); return null; }
-    const d = await InboundEmail.findById(req.params.id);
-    if (!d) { res.status(404).json({ error: 'E-mail introuvable.' }); return null; }
-    return d;
+  // Enveloppe commune : erreurs attendues en clair, le reste en 500 sans détail.
+  const route = (label, fn) => async (req, res) => {
+    try { await fn(req, res); } catch (e) {
+      if (e.status) return res.status(e.status).json({ error: e.message });
+      console.error('[mail.' + label + ']', e.message); res.status(500).json({ error: 'Erreur serveur.' });
+    }
+  };
+  const stop = (status, message) => { const e = new Error(message); e.status = status; throw e; };
+
+  async function boxOf(req, id, withPass) {
+    if (!RX_ID.test(String(id || ''))) stop(400, 'Boîte invalide.');
+    const q = Mailbox.findOne({ _id: id, ...access(req.user) });
+    const box = await (withPass ? q.select('+passEnc') : q);
+    return box || stop(404, 'Boîte introuvable.');
   }
+  async function mailOf(req, withPass) {
+    if (!RX_ID.test(String(req.params.id || ''))) stop(400, 'Identifiant invalide.');
+    const doc = await InboundEmail.findById(req.params.id);
+    if (!doc || !doc.boxId) stop(404, 'E-mail introuvable.');
+    return { doc, box: await boxOf(req, String(doc.boxId), withPass) };
+  }
+  // Écrit seulement si aucune réponse n'est partie entre-temps ; une main humaine retire l'envoi automatique.
+  async function keep(doc, set) {
+    const r = await InboundEmail.updateOne({ _id: doc._id, status: { $nin: ['repondu', 'envoi'] } }, { $set: { ...set, autoEligible: false } });
+    if (!r.matchedCount) stop(409, 'Une réponse est déjà partie.');
+  }
+  const brief = (d) => ({ id: d._id, boxId: d.boxId, from: d.fromEmail, fromName: d.fromName, subject: d.subject, snippet: d.snippet, summary: d.summary, date: d.receivedAt,
+    status: d.status, category: d.category, heat: d.qualification, flagged: d.flagged, auto: d.replyMode === 'auto', read: d.readByAdmin, files: (d.attachments || []).length });
+  const boxView = (b, n) => ({ id: b._id, address: b.address, host: b.host, mode: b.mode, shared: b.shared, hourlyCap: b.hourlyCap, lastSyncAt: b.lastSyncAt, lastError: b.lastError, todo: n || 0 });
 
-  // ------------------------------------------------------------------ vue d'ensemble + liste
-  app.get('/api/admin/inbox', ...A, async (req, res) => {
+  // ---------------------------------------------------------------- boîtes
+  app.get('/api/admin/mail', ...A, route('boites', async (req, res) => {
+    const boxes = await Mailbox.find(access(req.user)).sort({ shared: -1, address: 1 }).lean();
+    const counts = await InboundEmail.aggregate([{ $match: { boxId: { $in: boxes.map((b) => b._id) }, status: { $in: TODO } } }, { $group: { _id: '$boxId', n: { $sum: 1 } } }]);
+    const n = Object.fromEntries(counts.map((c) => [String(c._id), c.n]));
+    res.set('Cache-Control', 'no-store').json({ boxes: boxes.map((b) => boxView(b, n[String(b._id)])) });
+  }));
+
+  // Brancher une boîte : la connexion est vérifiée avant tout enregistrement.
+  app.post('/api/admin/mail/boxes', ...A, connect, route('brancher', async (req, res) => {
+    const address = imap.parseAddress(req.body.address);
+    const host = imap.clean(req.body.host).toLowerCase();
+    const user = imap.clean(req.body.user) || address;
+    const pass = String(req.body.password || '');
+    if (!address) stop(400, 'Adresse e-mail invalide.');
+    if (!pass || pass.length > 200) stop(400, 'Mot de passe requis.');
+    const old = await Mailbox.findOne({ address });
+    const mine = !old || String(old.ownerId) === String(req.user._id);
+    if (!mine && (!old.shared || old.host !== host || old.user !== user)) stop(409, 'Cette boîte a été branchée par une autre personne.');
+    try { await imap.test({ host, user, pass }); } catch (e) { stop(422, imap.explain(e)); }
+    const box = old || new Mailbox({ address, ownerId: req.user._id });
+    if (old && (old.host !== host || old.user !== user)) { box.uidValidity = ''; box.lastUid = 0; }
+    Object.assign(box, { host, user, passEnc: vault.seal(pass, address), lastError: '', lockUntil: null });
+    if (MODES.includes(req.body.mode)) box.mode = req.body.mode;
+    if (mine && typeof req.body.shared === 'boolean') box.shared = req.body.shared;
+    await box.save();
+    const r = await engine.syncBox(box._id, { budgetMs: 18000 });
+    res.json({ success: true, box: boxView(box), received: r.received });
+  }));
+
+  app.patch('/api/admin/mail/boxes/:id', ...A, route('reglages', async (req, res) => {
+    const box = await boxOf(req, req.params.id);
+    if (MODES.includes(req.body.mode)) box.mode = req.body.mode;
+    if (typeof req.body.shared === 'boolean') {
+      if (String(box.ownerId) !== String(req.user._id)) stop(403, 'Seule la personne qui a branché cette boîte peut changer sa visibilité.');
+      box.shared = req.body.shared;
+    }
+    const cap = parseInt(req.body.hourlyCap, 10);
+    if (cap >= 1 && cap <= 100) box.hourlyCap = cap;
+    await box.save();
+    res.json({ success: true, box: boxView(box) });
+  }));
+
+  // Débrancher : la boîte reste intacte chez l'hébergeur, seules nos copies sont effacées.
+  app.delete('/api/admin/mail/boxes/:id', ...A, route('debrancher', async (req, res) => {
+    const box = await boxOf(req, req.params.id);
+    await InboundEmail.deleteMany({ boxId: box._id });
+    await box.deleteOne();
+    res.json({ success: true });
+  }));
+
+  // ---------------------------------------------------------------- messages
+  app.get('/api/admin/mail/messages', ...A, route('liste', async (req, res) => {
+    const boxes = req.query.box ? [await boxOf(req, req.query.box)] : await Mailbox.find(access(req.user)).select('_id').lean();
+    const f = { boxId: { $in: boxes.map((b) => b._id) } };
+    if (req.query.filter === 'todo') f.status = { $in: TODO };
+    else if (req.query.filter === 'done') f.status = 'repondu';
+    else if (req.query.filter === 'auto') f.replyMode = 'auto';
+    else f.status = { $ne: 'ignore' };
+    if (req.query.filter === 'ignored') f.status = 'ignore';
+    const before = req.query.before && new Date(String(req.query.before));
+    if (before && !isNaN(before)) f.receivedAt = { $lt: before };
+    const list = await InboundEmail.find(f).sort({ receivedAt: -1 }).limit(51).lean();
+    res.set('Cache-Control', 'no-store').json({ messages: list.slice(0, 50).map(brief), more: list.length > 50 });
+  }));
+
+  // Recherche en direct dans toute la boîte, y compris les anciens messages et « Envoyés ».
+  app.get('/api/admin/mail/search', ...A, live, route('recherche', async (req, res) => {
+    const q = imap.clean(req.query.q).slice(0, 120);
+    if (q.length < 2) stop(400, 'Deux caractères minimum.');
+    const folder = ['reception', 'envoyes', 'archives', 'indesirables'].includes(req.query.folder) ? req.query.folder : 'reception';
+    const boxes = req.query.box ? [await boxOf(req, req.query.box, true)] : await Mailbox.find(access(req.user)).select('+passEnc').limit(5);
+    const errors = []; const results = [];
+    await Promise.all(boxes.map(async (b) => {
+      try {
+        const r = await imap.withMailbox(b, (c) => imap.search(c, { text: q, folder, limit: 30 }));
+        r.results.forEach((m) => results.push({ ...m, boxId: b._id, folder }));
+      } catch (e) { errors.push(b.address + ' : ' + imap.explain(e)); }
+    }));
+    results.sort((a, b) => new Date(b.date) - new Date(a.date));
+    res.json({ results: results.slice(0, 50), errors });
+  }));
+  // Ouvrir un résultat de recherche. Un message reçu est enregistré pour pouvoir y répondre.
+  app.get('/api/admin/mail/live', ...A, live, route('ouvrir', async (req, res) => {
+    const box = await boxOf(req, req.query.box, true);
+    const uid = parseInt(req.query.uid, 10);
+    if (!(uid > 0)) stop(400, 'Message invalide.');
     try {
-      const f = {};
-      if (['nouveau', 'brouillon', 'repondu', 'ignore', 'erreur'].includes(req.query.status)) f.status = req.query.status;
-      if (['prospect', 'client', 'facture', 'rendez_vous', 'support', 'spam', 'sensible', 'autre'].includes(req.query.category)) f.category = req.query.category;
-      if (req.query.flagged === '1') f.flagged = true;
-      const list = await InboundEmail.find(f).sort({ receivedAt: -1 }).limit(100).lean();
-      const byStatus = await InboundEmail.aggregate([{ $group: { _id: '$status', n: { $sum: 1 } } }]);
-      const counts = {}; byStatus.forEach((s) => { counts[s._id] = s.n; });
-      res.json({
-        configured: engine.configured(),
-        config: await engine.getConfig(),
-        counts,
-        aTraiter: await InboundEmail.countDocuments({ status: 'brouillon' }),
-        emails: list.map(summary),
-      });
-    } catch (e) { return fail(res, e, 'list'); }
-  });
-
-  app.get('/api/admin/inbox/:id', ...A, async (req, res) => {
-    try {
-      const d = await load(req, res); if (!d) return;
-      if (!d.readByAdmin) { d.readByAdmin = true; await d.save(); }
-      res.json({ email: {
-        ...summary(d), text: d.text, draftSubject: d.draftSubject, draftBody: d.draftBody,
-        summary: d.summary, replySource: d.replySource, messageId: d.messageId,
-      } });
-    } catch (e) { return fail(res, e, 'detail'); }
-  });
-
-  // ------------------------------------------------------------------ brouillon : éditer / régénérer
-  app.put('/api/admin/inbox/:id', ...A, async (req, res) => {
-    try {
-      const d = await load(req, res); if (!d) return;
-      if (req.body.draftSubject !== undefined) d.draftSubject = sanitize(String(req.body.draftSubject), 400);
-      if (req.body.draftBody !== undefined) d.draftBody = engine._internals.stripForeignLinks(String(req.body.draftBody)).slice(0, 8000);
-      d.replySource = 'manuel';
-      if (d.status === 'nouveau') d.status = 'brouillon';
-      await d.save();
-      res.json({ success: true });
-    } catch (e) { return fail(res, e, 'edit'); }
-  });
-
-  app.post('/api/admin/inbox/:id/redraft', ...A, pollLimiter, async (req, res) => {
-    try {
-      const d = await load(req, res); if (!d) return;
-      await engine.classifyAndDraft(d, 15000);
-      if (d.status === 'nouveau') d.status = 'brouillon';
-      await d.save();
-      res.json({ success: true, draftSubject: d.draftSubject, draftBody: d.draftBody, autoEligible: d.autoEligible });
-    } catch (e) { return fail(res, e, 'redraft'); }
-  });
-
-  // ------------------------------------------------------------------ envoyer la réponse (manuel, les deux modes)
-  app.post('/api/admin/inbox/:id/send', ...A, pollLimiter, async (req, res) => {
-    try {
-      const d = await load(req, res); if (!d) return;
-      if (d.status === 'repondu') return res.status(400).json({ error: 'Déjà répondu.' });
-      if (req.body.draftBody !== undefined) d.draftBody = engine._internals.stripForeignLinks(String(req.body.draftBody)).slice(0, 8000);
-      if (req.body.draftSubject !== undefined) d.draftSubject = String(req.body.draftSubject).slice(0, 400);
-      const r = await engine.sendReply(d, 'manuel');
-      if (!r.ok) { d.error = r.error || ''; await d.save(); return res.status(502).json({ error: 'Envoi impossible : ' + (r.error || 'inconnu') }); }
-      await d.save();
-      res.json({ success: true });
-    } catch (e) { return fail(res, e, 'send'); }
-  });
-
-  app.post('/api/admin/inbox/:id/ignore', ...A, async (req, res) => {
-    try { const d = await load(req, res); if (!d) return; d.status = 'ignore'; await d.save(); res.json({ success: true }); }
-    catch (e) { return fail(res, e, 'ignore'); }
-  });
-
-  // ------------------------------------------------------------------ réglages (mode brouillon/auto, plafond)
-  app.put('/api/admin/inbox/settings', ...A, async (req, res) => {
-    try {
-      if (req.body.mode !== undefined) await engine.setSetting(engine.K.mode, req.body.mode === 'auto' ? 'auto' : 'brouillon');
-      if (req.body.enabled !== undefined) await engine.setSetting(engine.K.enabled, req.body.enabled ? 'true' : 'false');
-      if (req.body.hourlyCap !== undefined) {
-        const c = parseInt(req.body.hourlyCap, 10);
-        if (c >= 1 && c <= 100) await engine.setSetting(engine.K.hourlyCap, String(c));
+      if (req.query.folder === 'reception') {
+        const doc = await remember(box, uid);
+        return doc ? res.json({ id: doc._id }) : stop(404, 'Message illisible ou supprimé.');
       }
-      res.json({ success: true, config: await engine.getConfig() });
-    } catch (e) { return fail(res, e, 'settings'); }
-  });
+      const m = await imap.withMailbox(box, (c) => imap.read(c, { folder: String(req.query.folder), uid }));
+      if (!m || !m.mail) stop(404, 'Message illisible ou supprimé.');
+      res.json({ message: { from: m.mail.fromEmail, fromName: m.mail.fromName, to: m.mail.toEmail, subject: m.mail.subject, text: m.mail.text, date: m.mail.receivedAt, attachments: m.mail.attachments } });
+    } catch (e) { if (e.status) throw e; stop(502, imap.explain(e)); }
+  }));
 
-  // ------------------------------------------------------------------ relève manuelle
-  app.post('/api/admin/inbox/poll', ...A, pollLimiter, async (req, res) => {
-    try {
-      if (!engine.configured()) return res.status(503).json({ error: 'Boîte non configurée : ajoutez MAIL_IMAP_HOST / MAIL_IMAP_USER / MAIL_IMAP_PASSWORD dans Vercel.' });
-      const r = await engine.runPoll({ trigger: 'manuel' });
-      if (!r.ok) {
-        if (r.reason === 'occupe') return res.status(409).json({ error: 'Une relève est déjà en cours. Réessayez dans un instant.' });
-        return res.status(502).json({ error: 'Relève impossible (' + (r.reason || 'inconnu') + ').' });
-      }
-      res.json({ success: true, ...r });
-    } catch (e) { return fail(res, e, 'poll'); }
-  });
+  app.get('/api/admin/mail/messages/:id', ...A, route('lire', async (req, res) => {
+    const { doc, box } = await mailOf(req);
+    if (!doc.readByAdmin) await InboundEmail.updateOne({ _id: doc._id }, { $set: { readByAdmin: true } });
+    const others = await InboundEmail.find({ boxId: box._id, fromEmail: doc.fromEmail, _id: { $ne: doc._id } }).sort({ receivedAt: -1 }).limit(5).select('subject receivedAt status').lean();
+    res.set('Cache-Control', 'no-store').json({ message: { ...brief(doc), to: box.address, text: doc.text, attachments: doc.attachments, draftSubject: doc.draftSubject, draftBody: doc.draftBody,
+      repliedAt: doc.repliedAt, repliedBy: doc.repliedBy, leadId: doc.leadId, error: doc.error, automated: doc.automated,
+      history: others.map((o) => ({ id: o._id, subject: o.subject, date: o.receivedAt, status: o.status })) } });
+  }));
 
-  // ------------------------------------------------------------------ cron sécurisé
-  // Seule preuve acceptée : l'en-tête « Authorization: Bearer <CRON_SECRET> » (jamais le
-  // secret en paramètre d'URL, qui fuiterait dans les journaux). Les planificateurs
-  // (cron-job.org, etc.) savent envoyer un en-tête personnalisé.
-  app.get('/api/cron/inbox', cronLimiter, async (req, res) => {
-    try {
-      const secret = String(process.env.CRON_SECRET || '').trim();
-      if (!secret) return res.status(503).json({ error: 'Relève automatique non configurée : définissez CRON_SECRET dans Vercel.' });
-      const authz = String(req.headers.authorization || '');
-      const bearer = authz.startsWith('Bearer ') ? authz.slice(7) : '';
-      if (!bearer || !safeEqual(bearer, secret)) return res.status(401).json({ error: 'Non autorisé.' });
-      const r = await engine.runPoll({ trigger: 'cron' });
-      res.json({ success: !!r.ok, ...r });
-    } catch (e) { console.error('[cron.inbox]', e.message); res.status(500).json({ error: 'Erreur cron.' }); }
-  });
+  // Rédiger ou reformuler avec l'IA, avec une consigne facultative.
+  app.post('/api/admin/mail/messages/:id/draft', ...A, ai, route('rediger', async (req, res) => {
+    const { doc, box } = await mailOf(req);
+    if (['repondu', 'envoi'].includes(doc.status)) stop(409, 'Une réponse est déjà partie.');
+    doc.draftBody = '';
+    const ok = await engine.triage(doc, box, { timeoutMs: HTTP_BUDGET, consigne: String(req.body.consigne || '') });
+    if (!ok) stop(503, 'L’IA ne répond pas. Réessayez dans un instant.');
+    if (!doc.draftBody) stop(422, 'L’IA juge qu’aucune réponse n’est utile. Précisez une consigne ou écrivez-la.');
+    await keep(doc, { status: 'brouillon', draftSubject: doc.draftSubject, draftBody: doc.draftBody, replySource: 'ia', summary: doc.summary, category: doc.category, qualification: doc.qualification, flagged: doc.flagged, error: '' });
+    res.json({ subject: doc.draftSubject, body: doc.draftBody, summary: doc.summary });
+  }));
+  app.put('/api/admin/mail/messages/:id/draft', ...A, route('brouillon', async (req, res) => {
+    const { doc } = await mailOf(req);
+    if (['repondu', 'envoi'].includes(doc.status)) stop(409, 'Une réponse est déjà partie.');
+    const draftBody = String(req.body.body || '').slice(0, 8000);
+    await keep(doc, { draftSubject: String(req.body.subject || '').slice(0, 400), draftBody, replySource: 'manuel', ...(draftBody ? { status: 'brouillon' } : {}) });
+    res.json({ success: true });
+  }));
+  app.post('/api/admin/mail/messages/:id/send', ...A, live, route('envoyer', async (req, res) => {
+    const { doc, box } = await mailOf(req, true);
+    const r = await engine.sendReply(doc._id, box, { mode: 'manuel', subject: req.body.subject, body: String(req.body.body || ''), by: req.user.name || req.user.email });
+    if (!r.ok) stop(502, r.error);
+    res.json({ success: true, to: r.to });
+  }));
+  // Classer sans répondre (ou remettre à traiter).
+  app.post('/api/admin/mail/messages/:id/file', ...A, route('classer', async (req, res) => {
+    const { doc } = await mailOf(req);
+    if (['repondu', 'envoi'].includes(doc.status)) stop(409, 'Une réponse est déjà partie.');
+    await keep(doc, { status: req.body.undo ? (doc.draftBody ? 'brouillon' : 'nouveau') : 'archive' });
+    res.json({ success: true });
+  }));
+
+  // ---------------------------------------------------------------- relève
+  app.post('/api/admin/mail/sync', ...A, live, route('relever', async (req, res) => {
+    const box = await boxOf(req, req.body.box);
+    const r = await engine.syncBox(box._id, { budgetMs: HTTP_BUDGET, limit: 4 });
+    if (!r.ok) stop(502, r.error);
+    res.json(r);
+  }));
+  app.get('/api/cron/inbox', cron, route('cron', async (req, res) => {
+    const secret = String(process.env.CRON_SECRET || '').trim();
+    const given = String(req.headers.authorization || '').replace(/^Bearer /, '');
+    if (!secret || !safeEqual(given, secret)) stop(401, 'Non autorisé.');
+    res.json(await engine.syncAll({ budgetMs: 100000, limit: 12 }));
+  }));
 };

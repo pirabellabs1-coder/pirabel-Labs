@@ -173,6 +173,12 @@ if ($Api) {
         if ($r.StatusCode -eq 200) { $ok = $true; Write-Host "OK (HTTP 200) : $($r.Content)" }
       } catch { Write-Host "Essai $i : $($_.Exception.Message)"; Start-Sleep -Seconds 5 }
     }
+    # L'administration charge ses scripts depuis /api/admin/assets : sans eux, la page s'ouvre vide.
+    if ($ok) {
+      $AssetUrl = $HealthUrl -replace '/api/health$', '/api/admin/assets/shell.js'
+      try { $a = Invoke-WebRequest $AssetUrl -UseBasicParsing -TimeoutSec 30; Write-Host "OK (HTTP $($a.StatusCode)) : scripts de l'administration" }
+      catch { Fail "Les scripts de l'administration ne répondent pas ($AssetUrl) : $($_.Exception.Message)" }
+    }
     if (-not $ok) { Fail "L'API ne répond pas correctement. Voir les journaux : aws logs tail /aws/lambda/$Function --profile axi --region eu-north-1 --since 10m" }
   }
 }

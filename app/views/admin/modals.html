@@ -1,0 +1,209 @@
+<!-- ============= MODAL : NOUVEAU DEVIS ============= -->
+<div id="quoteModal" class="modal" style="display:none;">
+  <div role="dialog" aria-modal="true" style="background:var(--bg-2);border:1px solid var(--border);border-radius:16px;max-width:46rem;width:100%;">
+    <div class="modal__head">
+      <div>
+        <div id="qmKicker" class="modal__kicker">Nouveau devis</div>
+        <div id="qmHeading" class="modal__title">Créer un devis</div>
+      </div>
+      <button type="button" id="qmClose" class="modal__close" aria-label="Fermer"><span class="material-symbols-outlined">close</span></button>
+    </div>
+    <div class="modal__body">
+      <div style="margin-bottom:1.25rem;">
+        <label class="field-label">Client <span class="req">*</span></label>
+        <div style="display:flex;gap:0.5rem;">
+          <select class="input" id="qmClient" style="flex:1;">
+            <option value="">-- Sélectionnez un prospect/client --</option>
+          </select>
+          <button type="button" id="qmNewClient" class="btn btn--ghost btn--sm" title="Ajouter un nouveau client"><span class="material-symbols-outlined">person_add</span></button>
+        </div>
+        <div id="qmClientInfo" style="margin-top:0.5rem;font-size:0.78rem;color:var(--text-muted);"></div>
+      </div>
+      <div style="margin-bottom:1.25rem;">
+        <label class="field-label">Titre du devis <span class="req">*</span></label>
+        <input class="input" type="text" id="qmTitle" maxlength="200" placeholder="ex : Création site web vitrine + SEO 6 mois">
+      </div>
+      <div style="margin-bottom:1.25rem;">
+        <label class="field-label">Introduction (optionnel)</label>
+        <textarea class="input" id="qmIntro" rows="2" maxlength="2000" placeholder="Comme convenu après notre échange du…" style="resize:vertical;"></textarea>
+      </div>
+      <div style="margin-bottom:1rem;">
+        <label class="field-label">Lignes du devis <span class="req">*</span></label>
+        <div id="qmItems"></div>
+        <button type="button" id="qmAddItem" class="btn btn--ghost btn--sm" style="margin-top:0.5rem;"><span class="material-symbols-outlined">add</span> Ajouter une ligne</button>
+      </div>
+      <div class="form-grid form-grid--mb">
+        <div>
+          <label class="field-label">TVA (%)</label>
+          <input class="input" type="number" id="qmTva" value="0" min="0" max="100" step="0.5">
+        </div>
+        <div>
+          <label class="field-label">Devise</label>
+          <select class="input" id="qmCurrency">
+            <option value="EUR">EUR</option>
+            <option value="USD">USD</option>
+            <option value="CAD">CAD</option>
+            <option value="XOF">FCFA (XOF)</option>
+            <option value="XAF">FCFA (XAF)</option>
+            <option value="MAD">MAD</option>
+            <option value="TND">TND</option>
+            <option value="GNF">GNF</option>
+            <option value="CHF">CHF</option>
+          </select>
+        </div>
+        <div>
+          <label class="field-label">Validité (jours)</label>
+          <input class="input" type="number" id="qmValid" value="30" min="1" max="365">
+        </div>
+      </div>
+      <div class="form-grid form-grid--mb">
+        <div>
+          <label for="qmDiscount" class="field-label">Remise (%)</label>
+          <input class="input" type="number" id="qmDiscount" value="0" min="0" max="100" step="0.5">
+        </div>
+        <div>
+          <label for="qmDeposit" class="field-label">Acompte à la commande (%)</label>
+          <input class="input" type="number" id="qmDeposit" value="30" min="0" max="100" step="0.5">
+        </div>
+      </div>
+      <div style="margin-bottom:1.25rem;">
+        <label class="field-label">Conditions / mentions (optionnel)</label>
+        <textarea class="input" id="qmTerms" rows="3" maxlength="5000" placeholder="30 % d’acompte au lancement, 40 % à mi-projet, 30 % à la livraison. Devis valable 30 jours…" style="resize:vertical;"></textarea>
+      </div>
+      <div id="qmTotals" class="muted" style="background:var(--hover);border:1px solid var(--border);padding:1rem 1.25rem;border-radius:var(--r-md);margin-bottom:1rem;font-size:0.88rem;"></div>
+      <div id="qmMsg" style="margin-bottom:1rem;"></div>
+      <div class="modal__foot">
+        <button type="button" id="qmCancel" class="btn btn--ghost btn--sm">Annuler</button>
+        <button type="button" id="qmSave" class="btn btn--ghost"><span class="material-symbols-outlined">save</span> Enregistrer le brouillon</button>
+        <button type="button" id="qmSend" class="btn"><span class="material-symbols-outlined">send</span> Créer et envoyer</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ============= MODAL : NOUVELLE FACTURE ============= -->
+<div id="invoiceModal" class="modal" style="display:none;">
+  <div role="dialog" aria-modal="true" style="background:var(--bg-2);border:1px solid var(--border);border-radius:16px;max-width:46rem;width:100%;">
+    <div class="modal__head">
+      <div>
+        <div id="imKicker" class="modal__kicker">Nouvelle facture</div>
+        <div id="imHeading" class="modal__title">Créer une facture</div>
+      </div>
+      <button type="button" id="imClose" class="modal__close" aria-label="Fermer"><span class="material-symbols-outlined">close</span></button>
+    </div>
+    <div class="modal__body">
+      <div style="margin-bottom:1.25rem;">
+        <label class="field-label">Client <span class="req">*</span></label>
+        <select class="input" id="imClient">
+          <option value="">-- Sélectionnez un prospect/client --</option>
+        </select>
+        <div id="imClientInfo" style="margin-top:0.5rem;font-size:0.78rem;color:var(--text-muted);"></div>
+      </div>
+      <div style="margin-bottom:1.25rem;">
+        <label class="field-label">Titre de la facture <span class="req">*</span></label>
+        <input class="input" type="text" id="imTitle" maxlength="200" placeholder="ex : Création site web vitrine + SEO 6 mois">
+      </div>
+      <div style="margin-bottom:1.25rem;">
+        <label class="field-label">Émetteur (marque affichée sur la facture)</label>
+        <input class="input" type="text" id="imIssuer" maxlength="100" value="Pirabel Labs" placeholder="ex : Pirabel Labs, Goscale Studio...">
+        <div style="margin-top:0.4rem;font-size:0.76rem;color:var(--text-faint);">L’entité légale reste toujours Pirabel Labs (RCCM/IFU affichés en bas de facture) ; ce champ ne change que le nom de marque affiché en en-tête.</div>
+      </div>
+      <div style="margin-bottom:1.25rem;">
+        <label class="field-label">Introduction (optionnel)</label>
+        <textarea class="input" id="imIntro" rows="2" maxlength="2000" placeholder="Comme convenu à la suite du devis accepté…" style="resize:vertical;"></textarea>
+      </div>
+      <div style="margin-bottom:1rem;">
+        <label class="field-label">Lignes de la facture <span class="req">*</span></label>
+        <div id="imItems"></div>
+        <button type="button" id="imAddItem" class="btn btn--ghost btn--sm" style="margin-top:0.5rem;"><span class="material-symbols-outlined">add</span> Ajouter une ligne</button>
+      </div>
+      <div class="form-grid form-grid--mb">
+        <div>
+          <label class="field-label">TVA (%)</label>
+          <input class="input" type="number" id="imTva" value="0" min="0" max="100" step="0.5">
+        </div>
+        <div>
+          <label class="field-label">Devise</label>
+          <select class="input" id="imCurrency">
+            <option value="EUR">EUR</option>
+            <option value="USD">USD</option>
+            <option value="CAD">CAD</option>
+            <option value="XOF">FCFA (XOF)</option>
+            <option value="XAF">FCFA (XAF)</option>
+            <option value="MAD">MAD</option>
+            <option value="TND">TND</option>
+            <option value="GNF">GNF</option>
+            <option value="CHF">CHF</option>
+          </select>
+        </div>
+        <div>
+          <label class="field-label">Échéance (jours)</label>
+          <input class="input" type="number" id="imDueDays" value="15" min="0" max="365">
+        </div>
+      </div>
+      <div class="form-grid form-grid--mb">
+        <div>
+          <label for="imDiscount" class="field-label">Remise (%)</label>
+          <input class="input" type="number" id="imDiscount" value="0" min="0" max="100" step="0.5">
+        </div>
+      </div>
+      <div style="margin-bottom:1.25rem;">
+        <label class="field-label">Modalités de paiement (optionnel)</label>
+        <textarea class="input" id="imTerms" rows="3" maxlength="5000" placeholder="Paiement par virement bancaire ou Mobile Money. Merci de nous contacter pour les coordonnées…" style="resize:vertical;"></textarea>
+      </div>
+      <div id="imTotals" class="muted" style="background:var(--hover);border:1px solid var(--border);padding:1rem 1.25rem;border-radius:var(--r-md);margin-bottom:1rem;font-size:0.88rem;"></div>
+      <div id="imMsg" style="margin-bottom:1rem;"></div>
+      <div class="modal__foot">
+        <button type="button" id="imCancel" class="btn btn--ghost btn--sm">Annuler</button>
+        <button type="button" id="imSave" class="btn btn--ghost"><span class="material-symbols-outlined">save</span> Enregistrer le brouillon</button>
+        <button type="button" id="imSend" class="btn"><span class="material-symbols-outlined">send</span> Créer et envoyer</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- ============= MODAL : NOUVEAU CLIENT ============= -->
+<div id="clientModal" class="modal modal--top" style="display:none;">
+  <div role="dialog" aria-modal="true" style="background:var(--bg-2);border:1px solid var(--border);border-radius:16px;max-width:32rem;width:100%;">
+    <div class="modal__head">
+      <div>
+        <div class="modal__kicker">Nouveau contact</div>
+        <div class="modal__title" id="cmTitle">Ajouter un client</div>
+      </div>
+      <button type="button" id="cmClose" class="modal__close" aria-label="Fermer"><span class="material-symbols-outlined">close</span></button>
+    </div>
+    <div class="modal__body">
+      <div class="form-grid form-grid--mb">
+        <div>
+          <label class="field-label">Nom complet <span class="req">*</span></label>
+          <input class="input" type="text" id="cmName" required>
+        </div>
+        <div>
+          <label for="cmEmail" class="field-label">E-mail <span class="req">*</span></label>
+          <input class="input" type="email" id="cmEmail" required>
+        </div>
+        <div>
+          <label class="field-label">Téléphone / WhatsApp</label>
+          <input class="input" type="tel" id="cmPhone" placeholder="+229 90 00 00 00">
+        </div>
+        <div>
+          <label class="field-label">Entreprise</label>
+          <input class="input" type="text" id="cmCompany">
+        </div>
+      </div>
+      <div style="margin-bottom:1rem;">
+        <label class="field-label">Stade</label>
+        <select class="input" id="cmStage">
+          <option value="prospect">Prospect</option>
+          <option value="qualifie">Qualifié</option>
+          <option value="client">Client (direct)</option>
+        </select>
+      </div>
+      <div id="cmMsg" style="margin-bottom:1rem;"></div>
+      <div class="modal__foot">
+        <button type="button" id="cmCancel" class="btn btn--ghost btn--sm">Annuler</button>
+        <button type="button" id="cmSave" class="btn"><span class="material-symbols-outlined">save</span> Créer</button>
+      </div>
+    </div>
+  </div>
+</div>

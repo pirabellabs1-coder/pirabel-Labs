@@ -13,6 +13,7 @@ const sentEmailSchema = new mongoose.Schema({
   status: { type: String, enum: ['envoye', 'partiel', 'echec'], default: 'envoye', index: true },
   errorMessage: { type: String, default: '' },
   leadId: { type: mongoose.Schema.Types.ObjectId, ref: 'Lead' },
+  boxId: { type: mongoose.Schema.Types.ObjectId, ref: 'Mailbox', default: null },   // réponse partie d'une boîte : suit sa visibilité
   sentBy: { type: mongoose.Schema.Types.ObjectId, ref: 'User' },
   sentByName: { type: String, default: '' },
   createdAt: { type: Date, default: Date.now, index: true },

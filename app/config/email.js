@@ -362,7 +362,7 @@ async function sendEmail(to, subject, html, opts = {}) {
     if (opts.cc) payload.cc = Array.isArray(opts.cc) ? opts.cc : [opts.cc];
     if (opts.bcc) payload.bcc = Array.isArray(opts.bcc) ? opts.bcc : [opts.bcc];
     // Délivrabilité (exigences Gmail/Yahoo) : en-têtes de désabonnement + Reply-To par défaut
-    payload.headers = Object.assign({
+    payload.headers = Object.assign(opts.personal ? {} : {   // réponse personnelle : pas un envoi en nombre
       'List-Unsubscribe': '<mailto:contact@pirabellabs.com?subject=desabonnement>, <' + SITE() + '/contact>',
       'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
     }, opts.headers || {});

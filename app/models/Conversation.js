@@ -14,6 +14,7 @@ const conversationSchema = new mongoose.Schema({
   mode: { type: String, enum: ['analyse', 'redaction', 'equipe', 'libre', 'chef', 'commercial', 'redacteur', 'analyste'], default: 'chef' },
   title: { type: String, default: 'Nouvelle conversation' },
   messages: { type: [messageSchema], default: [] },
+  mailSeen: { type: Boolean, default: false },   // un e-mail a été lu : toute écriture demande confirmation
   createdAt: { type: Date, default: Date.now },
   updatedAt: { type: Date, default: Date.now, index: true },
 });

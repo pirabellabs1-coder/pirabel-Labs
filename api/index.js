@@ -64,6 +64,9 @@ const Comment = require('../app/models/Comment');
 const Task = require('../app/models/Task');
 const Conversation = require('../app/models/Conversation');
 const PendingAction = require('../app/models/PendingAction');
+const Mailbox = require('../app/models/Mailbox');
+const InboundEmail = require('../app/models/InboundEmail');
+const Prospect = require('../app/models/Prospect');
 const Project = require('../app/models/Project');
 const ClientMessage = require('../app/models/ClientMessage');
 const ClientDocument = require('../app/models/ClientDocument');
@@ -445,6 +448,11 @@ app.get('/api/geo', (req, res) => {
   const cc = String(req.headers['x-vercel-ip-country'] || '').toUpperCase().replace(/[^A-Z]/g, '').slice(0, 2);
   res.set({ 'Cache-Control': 'private, no-store', Vary: '*' }).json({ country: cc });
 });
+
+// Scripts et styles de l'administration. Sous /api : CloudFront n'envoie à la fonction que /api/* et
+// quelques pages. Avant la base de données : aucune requête Mongo. Versionnés (?v=…) : cache long.
+const { adminPage, ASSETS } = require('../app/views/admin/page');
+app.use('/api/admin/assets', express.static(ASSETS, { index: false, maxAge: '30d', immutable: true }));
 
 app.use(async (req, res, next) => {
   try {
@@ -1107,13 +1115,23 @@ app.post('/api/admin/account/password', loginLimiter, limitBody(5), auth, adminO
 // Compteurs de la barre latérale (pastilles) : un seul appel léger au chargement.
 app.get('/api/admin/sidebar-counts', auth, adminOnly, async (req, res) => {
   try {
-    const [rendezVous, commentaires, conversations, candidatures] = await Promise.all([
+    const boxes = await Mailbox.find(MAIL_TOOLS.access(req.user)).select('lastError').lean();
+    const [rendezVous, commentaires, conversations, candidatures, emails, prospects, aValider, factures, messages, taches, actions, avis] = await Promise.all([
       Appointment.countDocuments({ status: 'demande' }),
       Comment.countDocuments({ status: 'en_attente' }),
       ChatSession.countDocuments({ lu: false }),
       Application.countDocuments({ lu: false }),
+      InboundEmail.countDocuments({ boxId: { $in: boxes.map(b => b._id) }, status: { $in: ['nouveau', 'brouillon', 'erreur'] } }),
+      Lead.countDocuments({ status: 'nouveau', source: { $ne: 'prospection' } }),
+      Prospect.countDocuments({ isTest: { $ne: true }, needsReview: true, status: 'qualifie' }),
+      Invoice.countDocuments({ status: { $in: ['envoyee', 'consultee', 'partiellement_payee', 'en_retard'] }, dueDate: { $lt: new Date() } }),
+      ClientMessage.countDocuments({ from: 'client', readByTeam: { $ne: true } }),
+      Task.countDocuments({ status: { $in: ['a_faire', 'en_cours', 'en_revue', 'bloque'] }, dueDate: { $lt: new Date() } }),
+      PendingAction.countDocuments({ userId: req.user._id, status: 'en_attente', expiresAt: { $gt: new Date() } }),
+      Review.countDocuments({ status: 'en_attente', submittedAt: { $ne: null } }),
     ]);
-    res.set('Cache-Control', 'no-store').json({ rendezVous, commentaires, conversations, candidatures });
+    res.set('Cache-Control', 'no-store').json({ rendezVous, commentaires, conversations, candidatures, emails, prospects, aValider, factures, messages, taches, actions, avis,
+      boites: boxes.length, boitesEnErreur: boxes.filter(b => b.lastError).length });
   } catch (err) {
     console.error('[sidebar-counts]', err.message);
     res.status(500).json({ error: 'Erreur de chargement des compteurs.' });
@@ -2238,7 +2256,9 @@ const AI_SYSTEM_PROMPTS = {
 };
 
 // Outils que l'assistant peut EXÉCUTER réellement (lecture + écriture interne, réversible).
+const MAIL_TOOLS = require('../app/inbox/tools');
 const ASSISTANT_TOOLS = [
+  ...MAIL_TOOLS.DEFS,
   { name: 'creer_tache', description: "Créer une nouvelle tâche interne et l'assigner éventuellement à un employé. Utilise-le quand l'utilisateur demande d'organiser, planifier ou confier du travail.", input_schema: { type: 'object', properties: {
     title: { type: 'string', description: 'Titre court et clair de la tâche' },
     description: { type: 'string', description: 'Détails / consignes (optionnel)' },
@@ -2379,13 +2399,16 @@ const ASSISTANT_TOOLS = [
 // Outils dont l'exécution est IRRÉVERSIBLE ou SORTANTE (vers un client / le public).
 // Ils ne sont jamais exécutés directement par l'agent : ils passent par une confirmation.
 const SENSITIVE_TOOLS = new Set([
-  'envoyer_devis', 'envoyer_facture', 'envoyer_email',
+  'envoyer_devis', 'envoyer_facture', 'envoyer_email', 'repondre_email',
   'supprimer_devis', 'supprimer_facture', 'marquer_facture_payee',
   'modifier_rendez_vous', 'publier_article',
   'supprimer_rendez_vous', 'supprimer_prospect', 'relancer_facture', 'ouvrir_espace_client',
 ]);
+// Outils de lecture : les seuls exécutés sans confirmation une fois qu'un e-mail (texte écrit par un tiers)
+// est entré dans la conversation. Une consigne cachée dans un message ne peut donc rien modifier seule.
+const READ_TOOL_RX = /^(lister_|rechercher_|chercher_|lire_|stats_|bilan_)/;
 // Parmi elles, celles qui détruisent une donnée ou partent vers l'extérieur sans retour possible.
-const HIGH_RISK_TOOLS = new Set(['supprimer_devis', 'supprimer_facture', 'envoyer_devis', 'envoyer_facture', 'envoyer_email', 'publier_article',
+const HIGH_RISK_TOOLS = new Set(['supprimer_devis', 'supprimer_facture', 'envoyer_devis', 'envoyer_facture', 'envoyer_email', 'repondre_email', 'publier_article',
   'supprimer_rendez_vous', 'supprimer_prospect']);
 
 // Consigne au journal des e-mails un envoi effectue par un agent. Sans cela, les
@@ -2408,7 +2431,7 @@ function summarizeAction(name, input) {
   switch (name) {
     case 'envoyer_devis': return `Envoyer le devis ${r} au client par e-mail`;
     case 'envoyer_facture': return `Envoyer la facture ${r} au client par e-mail`;
-    case 'envoyer_email': return `Envoyer un e-mail à ${input.email} — objet : « ${String(input.subject || '').slice(0, 90)} »`;
+    case 'envoyer_email': return `Envoyer un e-mail à ${input.email} — «\u00a0${String(input.subject || '')}\u00a0» :\n\n${String(input.message || '')}${MAIL_TOOLS.outside(input.message)}`;
     case 'supprimer_devis': return `SUPPRIMER définitivement le devis ${r}${input.raison ? ' — ' + input.raison : ''}`;
     case 'supprimer_facture': return `SUPPRIMER définitivement la facture ${r}${input.raison ? ' — ' + input.raison : ''}`;
     case 'marquer_facture_payee': return `Marquer la facture ${r} comme réglée${input.paymentMethod ? ' (' + input.paymentMethod + ')' : ''}`;
@@ -2418,7 +2441,8 @@ function summarizeAction(name, input) {
     case 'supprimer_prospect': return `SUPPRIMER définitivement la fiche ${input.email} du CRM${input.raison ? ' — ' + input.raison : ''}`;
     case 'relancer_facture': return `Envoyer une relance de paiement pour la facture ${r}`;
     case 'ouvrir_espace_client': return `Ouvrir l'espace client à ${input.email} et lui envoyer son lien de connexion`;
-    default: return name;
+    // Outil habituellement direct, mis en attente parce qu'un e-mail a été lu dans la conversation.
+    default: return name.replace(/_/g, ' ') + ' : ' + Object.entries(input || {}).map(([k, v]) => k + ' = ' + (typeof v === 'object' ? JSON.stringify(v) : v)).join(' ; ');
   }
 }
 
@@ -2427,17 +2451,18 @@ async function executeAssistantTool(name, input, currentUser, opts) {
   opts = opts || {};
   try {
     // Interception : une action sensible est mise en attente au lieu d'être exécutée.
-    if (SENSITIVE_TOOLS.has(name) && !opts.allowSensitive) {
+    if ((SENSITIVE_TOOLS.has(name) || (opts.mailSeen && !READ_TOOL_RX.test(name))) && !opts.allowSensitive) {
       const pa = await PendingAction.create({
         userId: currentUser && currentUser._id ? currentUser._id : undefined,
         conversationId: opts.conversationId || undefined,
         agent: opts.agentId || '', tool: name, input: input || {},
-        summary: summarizeAction(name, input || {}),
+        summary: name === 'repondre_email' ? (await MAIL_TOOLS.describeReply(input || {}, currentUser)).slice(0, 20000) : summarizeAction(name, input || {}).slice(0, 20000),
         risk: HIGH_RISK_TOOLS.has(name) ? 'eleve' : 'normal',
       });
       return { ok: true, pending: true, actionId: String(pa._id), summary: pa.summary,
         message: `Action préparée et EN ATTENTE de confirmation : ${pa.summary}. Explique à l'utilisateur ce que tu as préparé et invite-le à valider via le bouton de confirmation affiché.` };
     }
+    if (MAIL_TOOLS.NAMES.includes(name)) return await MAIL_TOOLS.run(name, input || {}, currentUser);
     if (name === 'creer_tache') {
       let assignedTo = null, assignedToName = '';
       if (input.assignedToEmail) {
@@ -2889,13 +2914,14 @@ app.post('/api/admin/assistant', auth, adminOnly, limitBody(80), async (req, res
     const actionsLog = [];
     const pendingList = [];
     let finalText = '';
+    let mailSeen = req.body.mailSeen === true;
+    const deadline = Date.now() + 27000;          // API Gateway coupe à 30 s
 
     // Boucle d'agent : jusqu'à 6 tours d'outils (limite serverless 30 s)
     for (let turn = 0; turn < 6; turn++) {
-      // Le délai doit rester sous la durée max de la fonction (60 s) tout en laissant
-      // le temps aux générations longues : la rédaction d'un article dépasse 30 s.
+      if (turn && deadline - Date.now() < 4000) { finalText = finalText || 'La recherche prend plus de temps que prévu. Précisez votre demande ou relancez-la.'; break; }
       const { ok, status, data } = await aiComplete({ messages: convo, tools,
-        maxTokens: agent.maxTokens || 4000, timeoutMs: agent.timeoutMs || 45000, fast: agent.model === AI.MODEL_FAST });
+        maxTokens: agent.maxTokens || 4000, timeoutMs: agent.timeoutMs || 45000, deadline, fast: agent.model === AI.MODEL_FAST });
       if (!ok) {
         console.error('[ai.api]', status, JSON.stringify(data).slice(0, 300));
         if (status === 429) return res.status(429).json({ error: 'RATE_LIMIT', message: 'Limite de débit atteinte. Patiente quelques secondes et réessaie.' });
@@ -2911,14 +2937,15 @@ app.post('/api/admin/assistant', auth, adminOnly, limitBody(80), async (req, res
       for (const tc of toolCalls) {
         let input = {};
         try { input = JSON.parse((tc.function && tc.function.arguments) || '{}'); } catch (e) {}
+        if (/^(chercher_emails|lire_email)$/.test((tc.function && tc.function.name) || '')) mailSeen = true;
         const result = await executeAssistantTool((tc.function && tc.function.name) || '', input, req.user,
-          { agentId: agent.id, conversationId: /^[a-f0-9]{24}$/i.test(req.body.conversationId || '') ? req.body.conversationId : undefined });
+          { mailSeen, agentId: agent.id, conversationId: /^[a-f0-9]{24}$/i.test(req.body.conversationId || '') ? req.body.conversationId : undefined });
         if (result && result.pending) pendingList.push({ id: result.actionId, summary: result.summary, tool: (tc.function && tc.function.name) || '', risk: HIGH_RISK_TOOLS.has((tc.function && tc.function.name) || '') ? 'eleve' : 'normal' });
         else if (result && result.message) actionsLog.push(result.message);
         convo.push({ role: 'tool', tool_call_id: tc.id, content: JSON.stringify(result) });
       }
     }
-    res.json({ reply: finalText || '(action effectuée)', actions: actionsLog, pending: pendingList, agent: agent.id, agentName: agent.name });
+    res.json({ reply: finalText || '(action effectuée)', actions: actionsLog, pending: pendingList, mailSeen, agent: agent.id, agentName: agent.name });
   } catch (e) { console.error('[assistant]', e.message); res.status(500).json({ error: 'Erreur assistant.', message: e.message }); }
 });
 
@@ -3324,6 +3351,9 @@ app.post('/api/admin/pending-actions/:id', auth, adminOnly, limitBody(10), async
       pa.status = 'refusee'; await pa.save();
       return res.json({ success: true, status: 'refusee', message: 'Action annulée, rien n\'a été exécuté.' });
     }
+    const claimed = await PendingAction.updateOne({ _id: pa._id, status: 'en_attente' }, { $set: { status: 'en_cours' } });
+    if (!claimed.modifiedCount) return res.status(409).json({ error: 'Action déjà en cours.' });
+    pa.status = 'en_cours';          // sinon Mongoose ne verrait pas le retour à « en attente » après un échec
     // Exécution réelle, avec le drapeau qui lève l'interception.
     const result = await executeAssistantTool(pa.tool, pa.input, req.user, { allowSensitive: true });
     pa.status = result && result.ok ? 'confirmee' : 'en_attente';
@@ -4817,29 +4847,32 @@ async function hasAiProvider() {
 // avec repli automatique sur OpenRouter puis Groq en cas d'échec « fournisseur »
 // (crédit épuisé, débit, panne, réseau). Entrée/sortie au format OpenAI, si bien
 // que les boucles d'agent restent inchangées. `fast` choisit le modèle économique.
-async function aiComplete({ messages, tools, maxTokens = 4000, timeoutMs = 22000, fast = false }) {
+async function aiComplete({ messages, tools, maxTokens = 4000, timeoutMs = 22000, deadline = 0, fast = false }) {
   const attempts = [];
+  // Échéance commune : les fournisseurs de repli n'ont que le temps restant.
+  const budget = () => (deadline ? Math.max(1, Math.min(timeoutMs, deadline - Date.now())) : timeoutMs);
   const anthKey = await getAnthropicKey();
   if (anthKey) {
     const model = fast
       ? (process.env.ANTHROPIC_MODEL_FAST || AI.ANTHROPIC_MODEL_FAST)
       : (process.env.ANTHROPIC_MODEL || AI.ANTHROPIC_MODEL_PRO);
-    attempts.push({ name: 'anthropic', call: () => AI.callAnthropic({ apiKey: anthKey, model, messages, tools, maxTokens, timeoutMs }) });
+    attempts.push({ name: 'anthropic', call: () => AI.callAnthropic({ apiKey: anthKey, model, messages, tools, maxTokens, timeoutMs: budget() }) });
   }
   const orKey = await getOpenRouterKey();
   if (orKey) {
     const model = fast
       ? (process.env.OPENROUTER_MODEL_PUBLIC || AI.MODEL_FAST)
       : (process.env.OPENROUTER_MODEL || (await getSetting('openrouterModel')) || AI.MODEL_PRO);
-    attempts.push({ name: 'openrouter', call: () => AI.callOpenRouter({ apiKey: orKey, model, messages, tools, maxTokens, temperature: 0.5, timeoutMs }) });
+    attempts.push({ name: 'openrouter', call: () => AI.callOpenRouter({ apiKey: orKey, model, messages, tools, maxTokens, temperature: 0.5, timeoutMs: budget() }) });
   }
   const groqKey = (process.env.GROQ_API_KEY || await getSetting('groqApiKey') || '').trim();
   if (groqKey) {
     const groqModel = process.env.GROQ_MODEL || (await getSetting('groqModel')) || 'llama-3.3-70b-versatile';
-    attempts.push({ name: 'groq', call: () => AI.callGroq({ apiKey: groqKey, model: groqModel, messages, tools, maxTokens, temperature: 0.5, timeoutMs }) });
+    attempts.push({ name: 'groq', call: () => AI.callGroq({ apiKey: groqKey, model: groqModel, messages, tools, maxTokens, temperature: 0.5, timeoutMs: budget() }) });
   }
   let last = { ok: false, status: 503, data: { error: { message: 'Aucun fournisseur IA configuré.' } } };
   for (let i = 0; i < attempts.length; i++) {
+    if (i && deadline && deadline - Date.now() < 2500) break;
     const r = await attempts[i].call().catch((e) => ({ ok: false, status: 0, data: { error: { message: e.message } } }));
     if (r && r.ok) return { ...r, provider: attempts[i].name };
     last = r || last;
@@ -4912,6 +4945,7 @@ app.patch('/api/admin/conversations/:id', auth, adminOnly, limitBody(400), async
         .slice(-120)
         .map(m => ({ role: m.role, content: m.content.slice(0, 16000), createdAt: m.createdAt ? new Date(m.createdAt) : new Date() }));
     }
+    if (req.body.mailSeen === true) c.mailSeen = true;
     if (typeof req.body.title === 'string' && req.body.title.trim()) c.title = sanitize(req.body.title, 80);
     if (['analyse', 'redaction', 'equipe', 'libre'].includes(req.body.mode)) c.mode = req.body.mode;
     await c.save();
@@ -4926,31 +4960,37 @@ app.delete('/api/admin/conversations/:id', auth, adminOnly, async (req, res) => 
 });
 
 // --- Journal des e-mails envoyés ---
+// Les réponses parties d'une boîte privée ne sont visibles que de son propriétaire.
+async function sentScope(req) {
+  const boxes = await Mailbox.find(MAIL_TOOLS.access(req.user)).select('_id').lean();
+  return { $or: [{ boxId: null }, { boxId: { $in: boxes.map(b => b._id) } }] };
+}
 app.get('/api/admin/emails', auth, adminOnly, async (req, res) => {
   try {
-    const filter = {};
+    const scope = await sentScope(req);
+    const filter = { $and: [scope] };
     if (['individuel', 'masse'].includes(req.query.type)) filter.type = req.query.type;
     if (req.query.q) {
       const rx = new RegExp(String(req.query.q).slice(0, 80).replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'i');
-      filter.$or = [{ to: rx }, { toName: rx }, { subject: rx }];
+      filter.$and.push({ $or: [{ to: rx }, { toName: rx }, { subject: rx }] });
     }
     const list = await SentEmail.find(filter).sort({ createdAt: -1 }).limit(300)
       .select('type to toName subject recipientsCount sentCount failedCount status sentByName createdAt').lean();
-    const counts = await SentEmail.aggregate([{ $group: { _id: null, total: { $sum: 1 }, totalSent: { $sum: '$sentCount' } } }]);
+    const counts = await SentEmail.aggregate([{ $match: scope }, { $group: { _id: null, total: { $sum: 1 }, totalSent: { $sum: '$sentCount' } } }]);
     res.json({ emails: list, total: (counts[0] || {}).total || 0, totalSent: (counts[0] || {}).totalSent || 0 });
   } catch (e) { console.error('[emails.list]', e.message); res.status(500).json({ error: 'Erreur chargement e-mails.' }); }
 });
 
 app.get('/api/admin/emails/:id', auth, adminOnly, async (req, res) => {
   try {
-    const e = await SentEmail.findById(req.params.id).lean();
+    const e = await SentEmail.findOne({ _id: req.params.id, ...(await sentScope(req)) }).lean();
     if (!e) return res.status(404).json({ error: 'E-mail introuvable.' });
     res.json({ email: e });
   } catch (e) { res.status(500).json({ error: 'Erreur.' }); }
 });
 
 app.delete('/api/admin/emails/:id', auth, adminOnly, async (req, res) => {
-  try { await SentEmail.findByIdAndDelete(req.params.id); res.json({ success: true }); }
+  try { await SentEmail.deleteOne({ _id: req.params.id, ...(await sentScope(req)) }); res.json({ success: true }); }
   catch (e) { res.status(500).json({ error: 'Erreur suppression.' }); }
 });
 
@@ -5848,11 +5888,8 @@ const ADMIN_LOGIN_PATH = '/' + (process.env.ADMIN_SECRET_PATH || 'pirabel-admin-
 app.get(ADMIN_LOGIN_PATH, (req, res) => {
   res.sendFile(path.join(__dirname, '..', 'app', 'views', 'admin-login.html'));
 });
-app.get('/admin/dashboard', (req, res) => {
-  res.sendFile(path.join(__dirname, '..', 'app', 'views', 'admin-dashboard.html'));
-});
-app.get('/admin/leads', (req, res) => {
-  res.sendFile(path.join(__dirname, '..', 'app', 'views', 'admin-dashboard.html'));
+app.get(['/admin/dashboard', '/admin/leads'], (req, res) => {
+  res.set('Cache-Control', 'no-store').type('html').send(adminPage());
 });
 
 // === ADMIN SETUP (one-time, gated by zero-admin check) ===

@@ -9,10 +9,10 @@ const pendingActionSchema = new mongoose.Schema({
   agent: { type: String, default: '' },              // agent qui a propose l'action
   tool: { type: String, required: true },            // nom de l'outil a executer
   input: { type: mongoose.Schema.Types.Mixed, default: {} },
-  summary: { type: String, default: '', maxlength: 800 },   // resume lisible affiche a l'utilisateur
+  summary: { type: String, default: '', maxlength: 20000 },   // resume lisible affiche a l'utilisateur
   risk: { type: String, enum: ['normal', 'eleve'], default: 'normal' }, // eleve = irreversible / sortant
 
-  status: { type: String, enum: ['en_attente', 'confirmee', 'refusee', 'expiree'], default: 'en_attente', index: true },
+  status: { type: String, enum: ['en_attente', 'en_cours', 'confirmee', 'refusee', 'expiree'], default: 'en_attente', index: true },
   result: { type: String, default: '', maxlength: 2000 },   // message renvoye par l'execution
   executedAt: { type: Date },
 

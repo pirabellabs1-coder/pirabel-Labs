@@ -22,6 +22,7 @@ const Lead = require('../models/Lead');
 const emailLib = require('../config/email');
 const AI = require('../agents');
 const imap = require('./imap');
+const prospection = require('../prospection/engine');
 
 const { clean, parseAddress, NOREPLY_RX } = imap;
 const SITE = () => clean(process.env.SITE_URL) || 'https://www.pirabellabs.com';
@@ -242,7 +243,12 @@ async function syncBox(boxId, { budgetMs = 20000, limit = 6 } = {}) {
         if (m.mail) {
           const lead = doc.fromEmail ? await Lead.findOne({ email: doc.fromEmail }).select('_id').lean() : null;
           if (lead) doc.leadId = lead._id;
+          // Réponse à la prospection : les relances s'arrêtent et la fiche est créée, même pour l'historique.
+          const pr = doc.automated || isOurs(doc.fromEmail) ? null : await prospection.replyFromMailbox({ from: doc.fromEmail, subject: doc.subject, text: doc.text, inReplyTo: doc.inReplyTo, references: doc.references, verified: doc.verified })
+            .catch((e) => { console.error('[mail.prospection]', e.message); return null; });
+          if (pr && pr.leadId) doc.leadId = pr.leadId;
           if (r.first) doc.status = m.answered ? 'repondu' : 'archive';                       // historique : jamais traité d'office
+          else if (pr && pr.optOut) { doc.status = 'ignore'; doc.summary = 'Demande de désinscription, prise en compte.'; }
           else if (doc.automated || isOurs(doc.fromEmail) || !doc.fromEmail) { doc.status = 'ignore'; doc.automated = true; }
           else {
             const ok = await triage(doc, box, { timeoutMs: Math.min(AI_MS, left() - 1000), write: box.mode !== 'lecture' }).catch((e) => { console.error('[mail.ia]', e.message); return false; });

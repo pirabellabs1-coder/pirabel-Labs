@@ -39,6 +39,8 @@ function model() {
 const Inbound = model(), Mailbox = model(), Sent = model(), Lead = model(), Setting = model();
 stub('models/InboundEmail', Inbound); stub('models/Mailbox', Mailbox); stub('models/SentEmail', Sent); stub('models/Lead', Lead); stub('models/Setting', Setting);
 
+let replyHook = async () => null; const replies = [];
+stub('prospection/engine', { replyFromMailbox: async (m) => { replies.push(m); return replyHook(m); } });
 const mailer = []; let mailerOk = true;
 stub('config/email', { sendEmail: async (to, subject, html, o) => { mailer.push({ to, subject, html, o }); return { ok: mailerOk, errorName: 'x' }; } });
 let answer = {};
@@ -208,4 +210,13 @@ test('action confirmée puis en échec : Mongoose enregistre bien le retour à �
   const pa = PA.hydrate({ _id: '64b000000000000000000001', status: 'en_attente', tool: 'x' });
   pa.status = 'en_cours'; pa.status = 'en_attente';
   assert.ok(pa.isModified('status'));
+});
+
+test('réponse d’un prospect : rattachée à sa fiche ; « STOP » : aucune réponse ne part', async () => {
+  let b = await box('auto', { uidValidity: '', lastUid: 0 }); replies.length = 0; replyHook = async () => ({ leadId: 'fiche1' });
+  fetched = { first: true, uidValidity: '7', top: 5, messages: [mail(5)] };
+  await engine.syncBox(b._id); assert.strictEqual(Inbound.rows[0].leadId, 'fiche1'); assert.strictEqual(replies.length, 1);
+  b = await box('auto'); replyHook = async () => ({ optOut: true }); fetched = { uidValidity: '7', messages: [mail(11, { text: 'STOP' })] };
+  await engine.syncBox(b._id); assert.strictEqual(Inbound.rows[0].status, 'ignore'); assert.strictEqual(mailer.length, 0);
+  replyHook = async () => null;
 });

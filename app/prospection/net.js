@@ -185,7 +185,8 @@ async function searchPlaces({ apiKey, query, country, pageToken, timeoutMs }) {
 // Alternative automatique à Google Places quand GOOGLE_PLACES_API_KEY est absente.
 // ============================================================================
 const NOMINATIM = 'https://nominatim.openstreetmap.org/search';
-const OVERPASS = 'https://overpass-api.de/api/interpreter';
+// Serveurs publics équivalents : le suivant prend le relais si le premier est en panne ou saturé.
+const OVERPASS = ['https://overpass-api.de/api/interpreter', 'https://overpass.private.coffee/api/interpreter', 'https://overpass.kumi.systems/api/interpreter'];
 
 // Secteur (FR, sans accent) -> filtres de tags OSM (fragments Overpass).
 const OSM_SECTOR = {
@@ -252,7 +253,12 @@ async function searchOverpass({ sector, city, country, limit, timeoutMs, bbox: c
   const query = `[out:json][timeout:90];(${union});out tags center ${Math.min(limit || 50, 120)};`;
   const ctrl = new AbortController(); const timer = setTimeout(() => ctrl.abort(), timeoutMs || 90000);
   try {
-    const r = await fetch(OVERPASS, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'User-Agent': UA }, body: 'data=' + encodeURIComponent(query), signal: ctrl.signal });
+    let r = null;
+    for (const url of OVERPASS) {
+      r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded', 'User-Agent': UA }, body: 'data=' + encodeURIComponent(query), signal: ctrl.signal })
+        .catch((e) => { if (ctrl.signal.aborted) throw e; return { ok: false, status: 503 }; });
+      if (r.ok || ![429, 500, 502, 503, 504].includes(r.status)) break;
+    }
     if (!r.ok) return { ok: false, error: 'OpenStreetMap : HTTP ' + r.status, places: [] };
     const d = await r.json().catch(() => ({}));
     const els = Array.isArray(d.elements) ? d.elements : [];

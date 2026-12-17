@@ -811,8 +811,13 @@ async function handleInbound(data, emailId) {
   const inbound = await fetchInbound(emailId);
   const refs = core.replyRefsFrom(data.headers, inbound && inbound.headers,
     { 'in-reply-to': data.in_reply_to || (inbound && inbound.in_reply_to) || '', references: data.references || (inbound && inbound.references) || '' });
-  const p = candidates.find((c) => core.isReplyToOurMessage(refs, c._id, c.emails));
   const text = ((inbound && inbound.text) || String(data.text || '')).slice(0, 4000) || ('Réponse reçue : « ' + String(data.subject || '').slice(0, 150) + ' »');
+  return recordReply(candidates, { from, refs, text });
+}
+// Réponse d'un prospect, reçue par Resend ou relevée dans une boîte mail. `trusted` : expéditeur
+// authentifié par le serveur de messagerie, accepté même si la réponse ne cite pas notre message.
+async function recordReply(candidates, { from, refs, text, trusted = false }) {
+  const p = candidates.find((c) => core.isReplyToOurMessage(refs, c._id, c.emails)) || (trusted ? candidates[0] : null);
   if (!p) {
     // Expéditeur seul (falsifiable) : simple note, ni arrêt de séquence ni création dans le CRM.
     const c = candidates[0];
@@ -839,6 +844,29 @@ async function handleInbound(data, emailId) {
     '<p><a href="' + SITE() + '/admin/dashboard#prospection" style="color:#B83A00;font-weight:700;">Ouvrir la Prospection IA</a></p></div>',
     { replyTo: p.email || undefined }).catch(() => {});
   return { handled: true, verified: true, leadId: String(lead._id) };
+}
+// Message relevé dans une boîte branchée à l'admin. Renvoie null si l'expéditeur n'est pas un prospect contacté.
+const OPT_OUT_RX = /^\s*(stop|d[ée]sinscri\w*|unsubscribe)\b|ne (plus|pas) (me |nous )?(recevoir|contacter|[ée]crire|solliciter)|ne (me|nous) (contactez|[ée]crivez|sollicitez) plus|(me|nous) d[ée]sinscrire|d[ée]sinscrivez|retirez[- ](moi|nous)|remove (me|us)|unsubscribe (me|us)/i;
+// Texte écrit par la personne, sans notre message cité dessous (il contient le mot « désinscrire »).
+function ownWords(text) { return String(text || '').slice(0, 6000).split(/\n\s*(?:>|-{3,}|_{5,}|(?:De|From|Von)\s?:|(?:Le|On|Am)\s[^\n]{4,120}(?:a écrit|wrote|schrieb))/i)[0].trim(); }
+async function replyFromMailbox({ from, subject, text, inReplyTo, references, verified }) {
+  const refs = core.replyRefsFrom({ 'in-reply-to': inReplyTo || '', references: references || '' });
+  const contacted = { isTest: { $ne: true }, 'emails.0': { $exists: true } };
+  let list = from ? await Prospect.find({ ...contacted, email: from }).sort({ lastActionAt: -1 }).limit(5) : [];
+  if (!list.length) {                                    // réponse envoyée depuis une autre adresse de l'entreprise
+    const id = /pl\.([a-f0-9]{24})\./i.exec(refs);
+    const p = id && await Prospect.findOne({ ...contacted, _id: id[1] });
+    if (!p) return null;
+    list = [p];
+  }
+  const words = ownWords(text);
+  if (OPT_OUT_RX.test(String(subject || '').replace(/^((re|tr|fwd?)\s*:\s*){1,5}/i, '').slice(0, 60)) || OPT_OUT_RX.test(words.slice(0, 400))) {
+    for (const p of list) await optOut(p, [from]);
+    return { optOut: true, leadId: list[0].leadId || null };
+  }
+  if (['repondu', 'interesse', 'pas_interesse', 'converti'].includes(list[0].status) && list[0].leadId) return { leadId: list[0].leadId };
+  const r = await recordReply(list, { from, refs, text: words.slice(0, 4000) || ('Réponse reçue : « ' + String(subject || '').slice(0, 150) + ' »'), trusted: verified === true });
+  return { leadId: r.leadId || null, verified: !!r.verified };
 }
 async function handleWebhookEvent(evt) {
   const type = String((evt && evt.type) || '');
@@ -906,7 +934,11 @@ async function unsubscribe(token) {
   if (!found) return { ok: false };
   const p = found.prospect;
   if (found.test || p.isTest) return { ok: true, test: true, name: p.name }; // lien d'un e-mail de test : aucun effet
-  const addresses = [...new Set([p.email].concat((p.emails || []).filter((e) => !e.test).map((e) => e.to))
+  await optOut(p);
+  return { ok: true, name: p.name };
+}
+async function optOut(p, extra = []) {
+  const addresses = [...new Set([p.email].concat(extra, (p.emails || []).filter((e) => !e.test).map((e) => e.to))
     .map((x) => String(x || '').toLowerCase()).filter((x) => x.includes('@')))];
   for (const a of addresses) {
     await Suppression.updateOne({ email: a }, { $setOnInsert: { email: a, reason: 'desinscription', createdAt: new Date() } }, { upsert: true });
@@ -917,7 +949,6 @@ async function unsubscribe(token) {
   p.lastActionAt = new Date();
   await p.save();
   await stopAllWithEmails(addresses, 'desinscrit', p._id);
-  return { ok: true, name: p.name };
 }
 
 // ---------------------------------------------------------------------------
@@ -976,7 +1007,7 @@ async function sendTestEmail(p, step) {
 module.exports = {
   K, getConfig, setSetting, setupChecklist, computeBudget, countSentToday, prospectFrom, replyTo, unsubSecret,
   runCycle, sendNow, enrichProspect, discoverForCampaign, sendStep, nextStepOf, buildMessage, renderMessage,
-  refreshStats, dashboardData, upsertLeadFromProspect, handleWebhookEvent, unsubscribe, prospectFromToken, stopAllWithEmails,
+  refreshStats, dashboardData, upsertLeadFromProspect, handleWebhookEvent, replyFromMailbox, unsubscribe, prospectFromToken, stopAllWithEmails,
   createTestProspect, previewFor, sendTestEmail, testCampaign, blockedReason, appendNote, acquireLock, releaseLock,
   ACTIVE_SEQUENCE, STOP_STATUSES,
 };
